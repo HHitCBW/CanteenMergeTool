@@ -1,0 +1,38 @@
+name: Test & Build Windows EXE
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install openpyxl xlrd pywebview pyinstaller
+
+      - name: Run core self-test
+        shell: pwsh
+        run: python selftest.py
+
+      - name: Build single-file EXE
+        shell: pwsh
+        run: pyinstaller --noconfirm --clean CanteenMergeTool.spec
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CanteenMergeTool-Windows-EXE
+          path: dist/*.exe
