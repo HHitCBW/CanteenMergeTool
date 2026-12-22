@@ -8,10 +8,10 @@ a = Analysis(
     pathex=[str(ROOT)],
     binaries=[],
     datas=[
-        (str(ROOT / 'assets' / 'ui.html'), 'assets'),
+        (str(ROOT / 'assets'), 'assets'),
         (str(ROOT / 'app.ico'), '.'),
     ],
-    hiddenimports=['xlrd', 'openpyxl', 'webview'],
+    hiddenimports=['xlrd', 'openpyxl', 'webview', 'core', 'core.rules', 'core.reader', 'core.writer', 'storage'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
