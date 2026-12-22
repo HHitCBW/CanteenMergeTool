@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
-"""食堂配送分析合并工具 v1.3.6（StudyWhale 同源现代离线 WebUI 桌面外壳）。
-底层 100% 复用 merge_core.py，界面通过 Windows 内置 Edge WebView2 渲染。
-"""
+"""食堂配送分析合并工具 v1.3.6 — 轻薄桌面外壳与 JS Bridge。"""
 import datetime
 import json
 import os
@@ -11,9 +9,26 @@ import threading
 import webbrowser
 from pathlib import Path
 import webview
-from merge_core import CATS, merge_with_stats
+
+from core.writer import merge_with_stats
+from storage import StateStore
 
 ISSUES_URL = 'https://github.com/HHitCBW/CanteenMergeTool/issues'
+ALLOWED_OPEN_SUFFIXES = {'.xlsx', '.xls'}
+
+
+def is_safe_excel_path(path: str, xlsx_only: bool = False) -> bool:
+    """安全白名单：只允许访问真实存在的 Excel 表格文件，阻止通过 JS 桥打开任意可执行文件。"""
+    try:
+        if not path:
+            return False
+        p = Path(path).resolve()
+        if not p.is_file():
+            return False
+        sfx = p.suffix.lower()
+        return sfx == '.xlsx' if xlsx_only else sfx in ALLOWED_OPEN_SUFFIXES
+    except Exception:
+        return False
 
 
 def resource_path(rel: str) -> Path:
@@ -21,69 +36,28 @@ def resource_path(rel: str) -> Path:
     return base / rel
 
 
-def config_file() -> Path:
-    root = Path(os.environ.get('APPDATA', str(Path.home()))) / 'CanteenMergeTool'
-    root.mkdir(parents=True, exist_ok=True)
-    return root / 'state.json'
+class DesktopApi:
+    """暴露给离线前端的轻量桥接接口（不包含业务逻辑与持久化细节）。"""
 
-
-def load_store() -> dict:
-    p = config_file()
-    if p.exists():
-        try:
-            data = json.loads(p.read_text(encoding='utf-8'))
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            pass
-    return {'theme': 'claude', 'dark': False, 'custom_rules': {}, 'history': []}
-
-
-def save_store(data: dict) -> None:
-    try:
-        config_file().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    except Exception:
-        pass
-
-
-class Api:
-    def __init__(self):
+    def __init__(self, store: StateStore):
         self.window = None
-        self.store = load_store()
-        self.store.setdefault('theme', 'claude')
-        self.store.setdefault('dark', False)
-        self.store.setdefault('custom_rules', {})
-        self.store.setdefault('history', [])
+        self.store = store
 
     def get_init_state(self):
-        return self.store
+        return self.store.snapshot()
 
     def save_ui_pref(self, theme: str, dark: bool):
-        self.store['theme'] = theme
-        self.store['dark'] = bool(dark)
-        save_store(self.store)
+        self.store.save_ui_pref(theme, dark)
         return {'ok': True}
 
     def set_custom_rule(self, name: str, cat: str):
-        name = (name or '').strip()
-        if name and cat in CATS:
-            self.store['custom_rules'][name] = cat
-            save_store(self.store)
-        return {'custom_rules': self.store['custom_rules']}
+        return {'custom_rules': self.store.set_custom_rule(name, cat)}
 
     def batch_save_rules(self, mapping: dict):
-        if isinstance(mapping, dict):
-            for k, v in mapping.items():
-                k = str(k).strip()
-                if k and v in CATS:
-                    self.store['custom_rules'][k] = v
-            save_store(self.store)
-        return {'custom_rules': self.store['custom_rules']}
+        return {'custom_rules': self.store.batch_save_rules(mapping)}
 
     def delete_custom_rule(self, name: str):
-        self.store['custom_rules'].pop(name, None)
-        save_store(self.store)
-        return {'custom_rules': self.store['custom_rules']}
+        return {'custom_rules': self.store.delete_custom_rule(name)}
 
     def pick_file(self, kind: str):
         if not self.window:
@@ -95,9 +69,7 @@ class Api:
         )
         dialog_type = getattr(getattr(webview, 'FileDialog', None), 'OPEN', getattr(webview, 'OPEN_DIALOG', 10))
         res = self.window.create_file_dialog(dialog_type, allow_multiple=False, file_types=file_types)
-        if res and len(res) > 0:
-            return str(res[0])
-        return ''
+        return str(res[0]) if res and len(res) > 0 else ''
 
     def open_issues(self):
         try:
@@ -107,9 +79,9 @@ class Api:
             return {'ok': False}
 
     def open_path(self, path: str, reveal_folder: bool = False):
-        p = Path(path)
-        if not p.exists():
-            return {'ok': False}
+        if not is_safe_excel_path(path, xlsx_only=False):
+            return {'ok': False, 'error': '仅允许打开 .xlsx / .xls 表格文件'}
+        p = Path(path).resolve()
         try:
             if reveal_folder:
                 subprocess.Popen(['explorer', '/select,', str(p)])
@@ -127,7 +99,10 @@ class Api:
                 pass
 
     def run_merge(self, src_path: str, tgt_path: str, temp_manual: dict = None):
-        merged_manual = dict(self.store.get('custom_rules', {}))
+        if not is_safe_excel_path(src_path, xlsx_only=False) or not is_safe_excel_path(tgt_path, xlsx_only=True):
+            self._eval(f'window.__onMergeDone({json.dumps({"ok": False, "error": "仅允许合并有效的 .xls/.xlsx 表格文件"}, ensure_ascii=False)})')
+            return {'started': False}
+        merged_manual = self.store.custom_rules()
         if isinstance(temp_manual, dict):
             merged_manual.update(temp_manual)
 
@@ -145,7 +120,7 @@ class Api:
                     self._eval(f'window.__onUnknown({json.dumps(unknown, ensure_ascii=False)})')
                     return
 
-                record = {
+                history = self.store.append_history({
                     'time': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
                     'src_name': Path(src_path).name,
                     'tgt_name': Path(tgt_path).name,
@@ -154,17 +129,8 @@ class Api:
                     'total_rows': stats['total_rows'],
                     'total_amount': stats['total_amount'],
                     'counts': stats['counts'],
-                }
-                self.store['history'].insert(0, record)
-                self.store['history'] = self.store['history'][:20]
-                save_store(self.store)
-
-                payload = {
-                    'ok': True,
-                    'out_name': Path(out).name,
-                    'stats': stats,
-                    'history': self.store['history'],
-                }
+                })
+                payload = {'ok': True, 'out_name': Path(out).name, 'stats': stats, 'history': history}
                 self._eval(f'window.__onMergeDone({json.dumps(payload, ensure_ascii=False)})')
             except Exception as e:
                 payload = {'ok': False, 'error': str(e)}
@@ -175,7 +141,7 @@ class Api:
 
 
 def bind_drag_drop(window: webview.Window):
-    """绑定 pywebview 原生文件拖放事件，将拖入的 Excel 文件自动填入对应槽位。"""
+    """绑定原生文件拖放事件。"""
     try:
         from webview.dom import DOMEventHandler
 
@@ -201,11 +167,11 @@ def bind_drag_drop(window: webview.Window):
 
 
 def main():
-    api = Api()
-    html_text = resource_path('assets/ui.html').read_text(encoding='utf-8')
+    api = DesktopApi(StateStore())
+    entry_url = resource_path('assets/index.html').as_uri()
     win = webview.create_window(
         '食堂配送分析合并工具',
-        html=html_text,
+        url=entry_url,
         js_api=api,
         width=980,
         height=700,
