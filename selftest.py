@@ -1,12 +1,49 @@
 # -*- coding: utf-8 -*-
-"""自造脱敏最小测试表格，验证 merge_core.py 合并与统计逻辑（零外部文件依赖）。"""
+"""分层单元测试：验证 core.rules / core.reader / core.writer / storage.StateStore。"""
 import tempfile
 from pathlib import Path
 import openpyxl
-from merge_core import CATS, merge_with_stats
+
+from core.rules import CATS, classify
+from core.reader import sheet_date
+from core.writer import merge_with_stats
+from storage import StateStore
 
 
-def run_selftest():
+def test_rules():
+    assert classify('未知测试菜品', {}, {'未知测试菜品': '蔬菜类'}) == '蔬菜类'
+    assert classify('香葱', {'香葱': '肉类'}, {}) == '肉类'  # 历史映射优先于关键词
+    assert classify('鸡米花', {}, {}) == '肉类'
+    assert classify('鲜木耳', {}, {}) == '蔬菜类'
+    assert classify('冰镇可乐', {}, {}) == '水果酸奶酒水'
+    assert classify('纯未知物料XYZ', {}, {}) is None
+
+
+def test_reader_date():
+    assert sheet_date('11月2日', default_year=2027) == '2027.11.02'
+    assert sheet_date('2025年3月9日') == '2025.03.09'
+    assert sheet_date('汇总说明') is None
+
+
+def test_storage():
+    with tempfile.TemporaryDirectory(prefix='canteen_store_test_') as td:
+        p = Path(td) / 'state.json'
+        st = StateStore(p)
+        st.save_ui_pref('linear', True)
+        st.set_custom_rule('手撕包菜', '蔬菜类')
+        for i in range(25):
+            st.append_history({'idx': i}, limit=20)
+
+        st2 = StateStore(p)
+        snap = st2.snapshot()
+        assert snap['theme'] == 'linear' and snap['dark'] is True
+        assert snap['custom_rules']['手撕包菜'] == '蔬菜类'
+        assert len(snap['history']) == 20 and snap['history'][0]['idx'] == 24
+        st2.delete_custom_rule('手撕包菜')
+        assert '手撕包菜' not in st2.custom_rules()
+
+
+def test_writer_merge():
     with tempfile.TemporaryDirectory(prefix='canteen_merge_test_') as td:
         work = Path(td)
         wb = openpyxl.Workbook()
@@ -22,13 +59,11 @@ def run_selftest():
             ws = wb.create_sheet(cat)
             ws.cell(1, 1, '示例农产品配送有限公司送货单')
             ws.cell(2, 1, '收货单位：示例食堂')
-            heads = ['序号', '名称', '规格', '单位', '数量', '单价', '金额', '送货日期']
-            for c, h in enumerate(heads, 1):
+            for c, h in enumerate(['序号', '名称', '规格', '单位', '数量', '单价', '金额', '送货日期'], 1):
                 ws.cell(3, c, h)
             for i, (n, u, q, p) in enumerate(rows, 1):
                 r = 3 + i
-                vals = [i, n, '\\', u, q, p, f'=E{r}*F{r}', '2026.10.8']
-                for c, v in enumerate(vals, 1):
+                for c, v in enumerate([i, n, '\\', u, q, p, f'=E{r}*F{r}', '2026.10.8'], 1):
                     cell = ws.cell(r, c, v)
                     cell.font = openpyxl.styles.Font(name='宋体', sz=14)
                 if cat == '米面粮油调料类':
@@ -57,20 +92,22 @@ def run_selftest():
         logs = []
         out, unknown, stats = merge_with_stats(str(src), str(tgt), work, {}, logs.append)
         assert unknown is None, f'Expected no unknown items, got {unknown}'
-        assert out and out.exists(), 'Output xlsx not created'
-        assert stats['total_rows'] == 6, f"Expected 6 rows, got {stats['total_rows']}"
-        assert stats['counts']['水果酸奶酒水'] == 2, f"Expected 2 fruit/drink rows, got {stats['counts']}"
-        assert abs(stats['total_amount'] - (12 + 126 + 20 + 24 + 25 + 4.5)) < 1e-6
+        assert out and out.exists()
+        assert stats['total_rows'] == 6
+        assert stats['counts']['水果酸奶酒水'] == 2
+        assert abs(stats['total_amount'] - 211.5) < 1e-6
 
         wb2 = openpyxl.load_workbook(out, data_only=False)
         ws_rice = wb2['米面粮油调料类']
-        merged_ranges = {str(x) for x in ws_rice.merged_cells.ranges}
-        assert 'H6:I6' in merged_ranges, f'Missing H6:I6 merge: {merged_ranges}'
+        assert 'H6:I6' in {str(x) for x in ws_rice.merged_cells.ranges}
         assert ws_rice.cell(6, 7).value == '=E6*F6'
         assert ws_rice.cell(6, 2).font.sz == 14
         wb2.close()
-        print('SELFTEST PASS:', stats)
+        print('ALL SELFTESTS PASS:', stats)
 
 
 if __name__ == '__main__':
-    run_selftest()
+    test_rules()
+    test_reader_date()
+    test_storage()
+    test_writer_merge()
