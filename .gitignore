@@ -1,0 +1,19 @@
+# Python / Virtualenv / PyInstaller build artifacts
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec.bak
+
+# Local spreadsheets & binaries (NEVER commit real canteen data)
+*.xls
+*.xlsx
+*.exe
+*.zip
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
