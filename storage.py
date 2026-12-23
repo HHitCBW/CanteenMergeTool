@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""本地状态持久化模块（v1.3.8-stable）：线程安全 + 原子写入 + 词典导入导出。"""
+"""本地状态持久化模块（v1.3.8-beta）：多 Profile 词典隔离 + 旧版 state.json 无损兼容 + 原子写入。"""
 import json
 import os
 from pathlib import Path
 import threading
+from typing import Dict, List, Optional
+
 from core.rules import CATS
 
 
@@ -21,7 +23,16 @@ class StateStore:
         self.data = self._load()
 
     def _load(self) -> dict:
-        base = {'theme': 'claude', 'dark': False, 'custom_rules': {}, 'history': []}
+        base = {
+            'theme': 'claude',
+            'dark': False,
+            'mode': 'canteen',
+            'active_profile_id': 'office',
+            'custom_rules': {},
+            'profile_rules': {},
+            'history': [],
+            'general_history': [],
+        }
         if self.path.exists():
             try:
                 loaded = json.loads(self.path.read_text(encoding='utf-8'))
@@ -29,10 +40,19 @@ class StateStore:
                     base.update(loaded)
             except Exception as e:
                 self.last_error = f'读取配置文件失败，已使用默认配置：{e}'
+
+        # 向下兼容迁移：同步老版顶层 custom_rules 与 profile_rules['canteen']
+        top_rules = base.get('custom_rules') if isinstance(base.get('custom_rules'), dict) else {}
+        prof_rules = base.get('profile_rules') if isinstance(base.get('profile_rules'), dict) else {}
+        canteen_rules = dict(top_rules)
+        if isinstance(prof_rules.get('canteen'), dict):
+            canteen_rules.update(prof_rules['canteen'])
+        base['custom_rules'] = canteen_rules
+        prof_rules['canteen'] = dict(canteen_rules)
+        base['profile_rules'] = prof_rules
         return base
 
     def _save(self) -> bool:
-        """先写入同目录临时文件再原子替换，防止中途崩溃导致 state.json 损坏。"""
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(self.path.suffix + '.tmp')
@@ -49,68 +69,116 @@ class StateStore:
             return {
                 'theme': self.data.get('theme', 'claude'),
                 'dark': bool(self.data.get('dark', False)),
+                'mode': self.data.get('mode', 'canteen'),
+                'active_profile_id': self.data.get('active_profile_id', 'office'),
                 'custom_rules': dict(self.data.get('custom_rules', {})),
+                'profile_rules': {k: dict(v) for k, v in (self.data.get('profile_rules') or {}).items() if isinstance(v, dict)},
                 'history': list(self.data.get('history', [])),
+                'general_history': list(self.data.get('general_history', [])),
                 'last_error': self.last_error,
             }
 
-    def save_ui_pref(self, theme: str, dark: bool) -> bool:
+    def save_ui_pref(self, theme: str, dark: bool, mode: Optional[str] = None, active_profile_id: Optional[str] = None) -> bool:
         with self._lock:
             self.data['theme'] = theme or 'claude'
             self.data['dark'] = bool(dark)
+            if mode in ('canteen', 'general'):
+                self.data['mode'] = mode
+            if active_profile_id:
+                self.data['active_profile_id'] = str(active_profile_id)
             return self._save()
 
+    # ---------- 食堂兼容词典 API（双向同步 profile_rules['canteen']） ----------
     def custom_rules(self) -> dict:
         with self._lock:
             return dict(self.data.get('custom_rules', {}))
 
     def set_custom_rule(self, name: str, cat: str) -> dict:
-        with self._lock:
-            name = (name or '').strip()
-            if name and cat in CATS:
-                self.data.setdefault('custom_rules', {})[name] = cat
-                self._save()
-            return self.custom_rules()
+        return self.set_profile_rule('canteen', name, cat, allowed_cats=CATS)
 
     def batch_save_rules(self, mapping: dict) -> dict:
-        with self._lock:
-            if isinstance(mapping, dict):
-                rules = self.data.setdefault('custom_rules', {})
-                for k, v in mapping.items():
-                    k = str(k).strip()
-                    if k and v in CATS:
-                        rules[k] = v
-                self._save()
-            return self.custom_rules()
+        return self.batch_save_profile_rules('canteen', mapping, allowed_cats=CATS)
 
     def delete_custom_rule(self, name: str) -> dict:
-        with self._lock:
-            self.data.setdefault('custom_rules', {}).pop(name, None)
-            self._save()
-            return self.custom_rules()
+        return self.delete_profile_rule('canteen', name)
 
-    def export_rules_file(self, dst_path: Path) -> int:
+    # ---------- 通用多 Profile 精确词典 API ----------
+    def profile_rules(self, profile_id: str) -> Dict[str, str]:
         with self._lock:
-            rules = self.custom_rules()
-            payload = {'format': 'canteen_rules_v1', 'rules': rules}
+            pid = str(profile_id or 'canteen')
+            if pid == 'canteen':
+                return dict(self.data.get('custom_rules', {}))
+            return dict((self.data.get('profile_rules') or {}).get(pid, {}))
+
+    def set_profile_rule(self, profile_id: str, name: str, cat: str, allowed_cats: Optional[List[str]] = None) -> dict:
+        with self._lock:
+            pid = str(profile_id or 'canteen')
+            name = (name or '').strip()
+            cat = (cat or '').strip()
+            if name and cat and (allowed_cats is None or cat in allowed_cats):
+                all_pr = self.data.setdefault('profile_rules', {})
+                bucket = all_pr.setdefault(pid, {})
+                bucket[name] = cat
+                if pid == 'canteen':
+                    self.data.setdefault('custom_rules', {})[name] = cat
+                self._save()
+            return self.profile_rules(pid)
+
+    def batch_save_profile_rules(self, profile_id: str, mapping: dict, allowed_cats: Optional[List[str]] = None) -> dict:
+        with self._lock:
+            pid = str(profile_id or 'canteen')
+            if isinstance(mapping, dict):
+                all_pr = self.data.setdefault('profile_rules', {})
+                bucket = all_pr.setdefault(pid, {})
+                for k, v in mapping.items():
+                    ks = str(k).strip()
+                    vs = str(v).strip()
+                    if ks and vs and (allowed_cats is None or vs in allowed_cats):
+                        bucket[ks] = vs
+                        if pid == 'canteen':
+                            self.data.setdefault('custom_rules', {})[ks] = vs
+                self._save()
+            return self.profile_rules(pid)
+
+    def delete_profile_rule(self, profile_id: str, name: str) -> dict:
+        with self._lock:
+            pid = str(profile_id or 'canteen')
+            all_pr = self.data.setdefault('profile_rules', {})
+            all_pr.setdefault(pid, {}).pop(name, None)
+            if pid == 'canteen':
+                self.data.setdefault('custom_rules', {}).pop(name, None)
+            self._save()
+            return self.profile_rules(pid)
+
+    def export_rules_file(self, dst_path: Path, profile_id: str = 'canteen') -> int:
+        with self._lock:
+            rules = self.profile_rules(profile_id)
+            payload = {'format': 'canteen_rules_v2', 'profile_id': profile_id, 'rules': rules}
             Path(dst_path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
             return len(rules)
 
-    def import_rules_file(self, src_path: Path) -> tuple:
+    def import_rules_file(self, src_path: Path, profile_id: str = 'canteen', allowed_cats: Optional[List[str]] = None) -> tuple:
         raw = json.loads(Path(src_path).read_text(encoding='utf-8'))
         mapping = raw.get('rules', raw) if isinstance(raw, dict) else {}
         if not isinstance(mapping, dict):
             raise ValueError('词典文件格式无效，应为 JSON 对象。')
+        pid = str(profile_id or 'canteen')
+        if pid == 'canteen' and allowed_cats is None:
+            allowed_cats = CATS
         added = 0
         with self._lock:
-            rules = self.data.setdefault('custom_rules', {})
+            all_pr = self.data.setdefault('profile_rules', {})
+            bucket = all_pr.setdefault(pid, {})
             for k, v in mapping.items():
-                k = str(k).strip()
-                if k and v in CATS:
-                    rules[k] = v
+                ks = str(k).strip()
+                vs = str(v).strip()
+                if ks and vs and (allowed_cats is None or vs in allowed_cats):
+                    bucket[ks] = vs
+                    if pid == 'canteen':
+                        self.data.setdefault('custom_rules', {})[ks] = vs
                     added += 1
             self._save()
-            return added, self.custom_rules()
+            return added, self.profile_rules(pid)
 
     def append_history(self, record: dict, limit: int = 20) -> list:
         with self._lock:
@@ -119,3 +187,11 @@ class StateStore:
             self.data['history'] = hist[:limit]
             self._save()
             return list(self.data['history'])
+
+    def append_general_history(self, record: dict, limit: int = 20) -> list:
+        with self._lock:
+            hist = self.data.setdefault('general_history', [])
+            hist.insert(0, record)
+            self.data['general_history'] = hist[:limit]
+            self._save()
+            return list(self.data['general_history'])
