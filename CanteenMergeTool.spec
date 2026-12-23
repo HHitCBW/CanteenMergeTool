@@ -15,7 +15,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['tkinter', 'unittest', 'pydoc', 'doctest', 'test', 'lib2to3', 'matplotlib', 'numpy', 'pandas'],
     noarchive=False,
     optimize=0,
 )
@@ -27,7 +27,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='食堂配送分析合并工具',
+    name='食堂配送分析合并工具_v1.3.8-stable',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

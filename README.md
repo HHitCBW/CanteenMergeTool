@@ -1,6 +1,31 @@
-# 食堂配送分析合并工具（CanteenMergeTool v1.3.6）
+# 食堂配送分析合并工具（CanteenMergeTool v1.3.8-stable）
 
-> 面向食堂与餐饮后勤的采购清单自动归类与配送分析表合并工具（MIT 开源）—— **纯离线现代 WebUI 桌面应用**，支持 `.xls` / `.xlsx` 采购清单按五大品类自动归类并入配送分析表，原样保留表格样式、公式、列众数字号与合并单元格。
+> **Local-first · Rule-based · Privacy-conscious**  
+> 面向食堂与餐饮后勤的采购清单自动归类与配送分析表合并工具（MIT 开源）—— **纯离线现代桌面应用**，无需联网、无需 API Key，本地完成 `.xls` / `.xlsx` 采购清单按五大品类自动归类并入配送分析表，原样保留表格样式、公式、列众数字号与合并单元格。
+
+---
+
+## 项目定位与双版本说明
+
+- **设计原则（Privacy-first Excel Classification）**：
+  - **数据本地处理**：所有 Excel 文件仅在本机解析与写入，不上传第三方服务器；
+  - **无 API 依赖**：纯规则驱动，无需注册 AI 平台或配置 API Key；
+  - **离线可用且结果可追溯**：相同输入与规则始终产出稳定、可复核的结果。
+- **双版本路线**：
+  - **`v1.3.8-stable`（当前版本 · 食堂专用稳定版）**：专注食堂采购清单归类与配送分析表无损合并，面向高频日常对账场景持续加固稳定性与防呆校验。
+  - **`v1.3.8-beta`（通用探索测试版）**：在保留食堂全部能力的基础上，抽离可配置的通用规则引擎，支持办公用品、仓库物料等跨行业 Excel 自动分类（独立发布，不影响 Stable 稳定线）。
+
+---
+
+## 脱敏示例文件（免安装直观查看）
+
+仓库内置了完全脱敏的输入 / 输出示例表格，详见 [`examples/README.md`](./examples/README.md)：
+
+| 目录 | 适用版本 | 说明 |
+| :--- | :--- | :--- |
+| [`examples/canteen/`](./examples/canteen/) | Stable & Beta | 食堂 3 日采购清单 → 五大品类配送分析表无损追加（真实引擎输出） |
+| [`examples/office/`](./examples/office/) | Beta（通用模式） | 办公用品采购清单自动分类目标格式示例（含冲突与未匹配追踪） |
+| [`examples/warehouse/`](./examples/warehouse/) | Beta（通用模式） | 仓库物料入库清单自动分类目标格式示例（含冲突与未匹配追踪） |
 
 ---
 
@@ -27,6 +52,11 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe selftest.py
 .\.venv\Scripts\python.exe app.py
+```
+
+重新生成脱敏示例文件：
+```powershell
+.\.venv\Scripts\python.exe examples\generate_examples.py
 ```
 
 打包单文件 Windows EXE：

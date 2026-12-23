@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""食堂配送分析合并工具 v1.3.6 — 轻薄桌面外壳与 JS Bridge。"""
+"""食堂配送分析合并工具 v1.3.8-stable — 轻薄桌面外壳与 JS Bridge。"""
 import datetime
 import json
 import os
@@ -13,6 +13,7 @@ import webview
 from core.writer import merge_with_stats
 from storage import StateStore
 
+APP_VERSION = 'v1.3.8-stable'
 ISSUES_URL = 'https://github.com/HHitCBW/CanteenMergeTool/issues'
 ALLOWED_OPEN_SUFFIXES = {'.xlsx', '.xls'}
 
@@ -42,22 +43,61 @@ class DesktopApi:
     def __init__(self, store: StateStore):
         self.window = None
         self.store = store
+        self._merge_lock = threading.Lock()
 
     def get_init_state(self):
-        return self.store.snapshot()
+        snap = self.store.snapshot()
+        snap['version'] = APP_VERSION
+        return snap
 
     def save_ui_pref(self, theme: str, dark: bool):
-        self.store.save_ui_pref(theme, dark)
-        return {'ok': True}
+        ok = self.store.save_ui_pref(theme, dark)
+        return {'ok': ok, 'error': self.store.last_error}
 
     def set_custom_rule(self, name: str, cat: str):
-        return {'custom_rules': self.store.set_custom_rule(name, cat)}
+        return {'custom_rules': self.store.set_custom_rule(name, cat), 'error': self.store.last_error}
 
     def batch_save_rules(self, mapping: dict):
-        return {'custom_rules': self.store.batch_save_rules(mapping)}
+        return {'custom_rules': self.store.batch_save_rules(mapping), 'error': self.store.last_error}
 
     def delete_custom_rule(self, name: str):
-        return {'custom_rules': self.store.delete_custom_rule(name)}
+        return {'custom_rules': self.store.delete_custom_rule(name), 'error': self.store.last_error}
+
+    def export_rules(self):
+        if not self.window:
+            return {'ok': False, 'error': '窗口尚未就绪'}
+        dialog_type = getattr(getattr(webview, 'FileDialog', None), 'SAVE', getattr(webview, 'SAVE_DIALOG', 20))
+        res = self.window.create_file_dialog(
+            dialog_type,
+            save_filename='canteen_rules_backup.json',
+            file_types=('JSON 词典文件 (*.json)',),
+        )
+        dst = res[0] if isinstance(res, (list, tuple)) and res else (res if isinstance(res, str) else '')
+        if not dst:
+            return {'ok': False, 'cancelled': True}
+        try:
+            cnt = self.store.export_rules_file(Path(dst))
+            return {'ok': True, 'count': cnt, 'path': str(dst)}
+        except Exception as e:
+            return {'ok': False, 'error': str(e)}
+
+    def import_rules(self):
+        if not self.window:
+            return {'ok': False, 'error': '窗口尚未就绪'}
+        dialog_type = getattr(getattr(webview, 'FileDialog', None), 'OPEN', getattr(webview, 'OPEN_DIALOG', 10))
+        res = self.window.create_file_dialog(
+            dialog_type,
+            allow_multiple=False,
+            file_types=('JSON 词典文件 (*.json)',),
+        )
+        src = str(res[0]) if res and len(res) > 0 else ''
+        if not src:
+            return {'ok': False, 'cancelled': True}
+        try:
+            added, rules = self.store.import_rules_file(Path(src))
+            return {'ok': True, 'count': added, 'custom_rules': rules}
+        except Exception as e:
+            return {'ok': False, 'error': str(e)}
 
     def pick_file(self, kind: str):
         if not self.window:
@@ -98,13 +138,26 @@ class DesktopApi:
             except Exception:
                 pass
 
-    def run_merge(self, src_path: str, tgt_path: str, temp_manual: dict = None):
+    def run_merge(
+        self,
+        src_path: str,
+        tgt_path: str,
+        temp_manual: dict = None,
+        duplicate_policy: str = 'ask',
+        skip_unknown: bool = False,
+    ):
         if not is_safe_excel_path(src_path, xlsx_only=False) or not is_safe_excel_path(tgt_path, xlsx_only=True):
             self._eval(f'window.__onMergeDone({json.dumps({"ok": False, "error": "仅允许合并有效的 .xls/.xlsx 表格文件"}, ensure_ascii=False)})')
             return {'started': False}
+
+        if not self._merge_lock.acquire(blocking=False):
+            return {'started': False, 'busy': True}
+
         merged_manual = self.store.custom_rules()
         if isinstance(temp_manual, dict):
             merged_manual.update(temp_manual)
+
+        policy = duplicate_policy if duplicate_policy in ('ask', 'skip', 'force') else 'ask'
 
         def worker():
             try:
@@ -115,7 +168,13 @@ class DesktopApi:
                     workdir,
                     manual=merged_manual,
                     progress=lambda s: self._eval(f'window.__onLog({json.dumps(str(s), ensure_ascii=False)})'),
+                    duplicate_policy=policy,
+                    skip_unknown=bool(skip_unknown),
                 )
+                if out is None and unknown is None and isinstance(stats, dict) and 'duplicates' in stats:
+                    self._eval(f'window.__onDuplicates({json.dumps(stats["duplicates"], ensure_ascii=False)})')
+                    return
+
                 if unknown:
                     self._eval(f'window.__onUnknown({json.dumps(unknown, ensure_ascii=False)})')
                     return
@@ -135,6 +194,8 @@ class DesktopApi:
             except Exception as e:
                 payload = {'ok': False, 'error': str(e)}
                 self._eval(f'window.__onMergeDone({json.dumps(payload, ensure_ascii=False)})')
+            finally:
+                self._merge_lock.release()
 
         threading.Thread(target=worker, daemon=True).start()
         return {'started': True}
@@ -170,7 +231,7 @@ def main():
     api = DesktopApi(StateStore())
     entry_url = resource_path('assets/index.html').as_uri()
     win = webview.create_window(
-        '食堂配送分析合并工具',
+        f'食堂配送分析合并工具 {APP_VERSION}',
         url=entry_url,
         js_api=api,
         width=980,
