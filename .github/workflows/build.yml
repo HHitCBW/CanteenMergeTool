@@ -1,8 +1,8 @@
-name: Test & Build Windows EXE (Stable)
+name: Test & Build Windows EXE (Beta)
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ beta ]
   pull_request:
 
 jobs:
@@ -25,16 +25,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run core self-test
+      - name: Run full regression & 100+ benchmark test
         shell: pwsh
         run: python selftest.py
 
-      - name: Build single-file EXE
+      - name: Build single-file Beta EXE
         shell: pwsh
         run: pyinstaller --noconfirm --clean CanteenMergeTool.spec
 
-      - name: Upload EXE artifact
+      - name: Upload Beta EXE artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CanteenMergeTool-v1.3.8-stable-Windows-EXE
+          name: CanteenMergeTool-v1.3.8-beta-Windows-EXE
           path: dist/*.exe
