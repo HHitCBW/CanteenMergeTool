@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>食堂配送分析合并工具 v1.3.8-stable</title>
+<title>CanteenMergeTool v1.3.8-beta</title>
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -14,89 +14,204 @@
     <div class="brand">
       <div class="brand-mark">食</div>
       <div>
-        <div class="brand-title">食堂配送分析合并工具</div>
-        <div class="brand-sub">采购清单 → 配送分析表自动归类合并 · 离线稳定版 v1.3.8-stable</div>
+        <div class="brand-title">CanteenMergeTool <span class="beta-badge">v1.3.8-beta</span></div>
+        <div class="brand-sub" id="brandSub">Local-first · 规则驱动 · 食堂合并与通用 Excel 自动分类</div>
       </div>
     </div>
     <div class="top-actions">
+      <div class="mode-switch" role="tablist">
+        <button class="mode-btn active" id="btnModeCanteen" onclick="switchMode('canteen')">食堂合并</button>
+        <button class="mode-btn" id="btnModeGeneral" onclick="switchMode('general')">通用分类 Beta</button>
+      </div>
       <span class="status-pill"><span class="dot" id="statusDot"></span><span id="statusText">就绪</span></span>
       <button class="chip-btn" id="btnDark" onclick="toggleDark()">☀️ 浅色</button>
     </div>
   </header>
 
-  <!-- 视图 1：工作台 -->
+  <!-- 视图 1：工作台（双模式切换） -->
   <section class="view active" id="v-work">
-    <div class="grid-main">
-      <div>
-        <div class="card">
-          <div class="card-hd">
-            <div>
-              <div class="card-title">选择表格文件</div>
-              <div class="card-sub">点击卡片选择，或直接把 Excel 文件拖拽到对应卡片上</div>
+    <!-- 模式 A：原食堂采购清单合并（Stable 完整保留） -->
+    <div id="panelCanteen">
+      <div class="grid-main">
+        <div>
+          <div class="card">
+            <div class="card-hd">
+              <div>
+                <div class="card-title">选择食堂表格文件</div>
+                <div class="card-sub">点击卡片选择，或直接把 Excel 文件拖拽到对应卡片上</div>
+              </div>
+              <span class="pill">食堂 Stable 模式</span>
             </div>
-            <span class="pill">不改动原文件</span>
-          </div>
 
-          <div class="drop-zone" id="dzSrc" onclick="pickFile('src')">
-            <div class="dz-left">
-              <div class="dz-badge">01</div>
-              <div class="dz-info">
-                <div class="dz-title">本月采购清单（源文件）</div>
-                <div class="dz-path" id="srcPathText">支持 .xls / .xlsx，按日期分工作表</div>
+            <div class="drop-zone" id="dzSrc" onclick="pickFile('src')">
+              <div class="dz-left">
+                <div class="dz-badge">01</div>
+                <div class="dz-info">
+                  <div class="dz-title">本月采购清单（源文件）</div>
+                  <div class="dz-path" id="srcPathText">支持 .xls / .xlsx，按日期分工作表</div>
+                </div>
+              </div>
+              <button class="btn btn-soft btn-sm" onclick="event.stopPropagation();pickFile('src')">浏览</button>
+            </div>
+
+            <div class="drop-zone" id="dzTgt" onclick="pickFile('tgt')">
+              <div class="dz-left">
+                <div class="dz-badge">02</div>
+                <div class="dz-info">
+                  <div class="dz-title">配送分析表（目标表）</div>
+                  <div class="dz-path" id="tgtPathText">需为 .xlsx，含五大品类工作表</div>
+                </div>
+              </div>
+              <button class="btn btn-soft btn-sm" onclick="event.stopPropagation();pickFile('tgt')">浏览</button>
+            </div>
+
+            <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
+
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btnRun" onclick="startMerge('ask', false)">开始合并</button>
+              <button class="btn btn-outline" onclick="clearAll()">清空</button>
+            </div>
+
+            <div class="result-banner" id="resultBanner">
+              <div class="result-text" id="resultText">合并完成</div>
+              <div style="display:flex;gap:6px;flex-shrink:0">
+                <button class="btn btn-primary btn-sm" style="min-width:auto;flex:none" onclick="openResultFile()">打开表格</button>
+                <button class="btn btn-outline btn-sm" onclick="openResultFolder()">所在文件夹</button>
               </div>
             </div>
-            <button class="btn btn-soft btn-sm" onclick="event.stopPropagation();pickFile('src')">浏览</button>
           </div>
 
-          <div class="drop-zone" id="dzTgt" onclick="pickFile('tgt')">
-            <div class="dz-left">
-              <div class="dz-badge">02</div>
-              <div class="dz-info">
-                <div class="dz-title">配送分析表（目标表）</div>
-                <div class="dz-path" id="tgtPathText">需为 .xlsx，含五大品类工作表</div>
-              </div>
+          <div class="card" style="margin-bottom:0">
+            <div class="card-hd">
+              <div class="card-title">运行日志</div>
+              <button class="chip-btn" style="padding:4px 10px;font-size:11.5px" onclick="copyLogs()">复制日志</button>
             </div>
-            <button class="btn btn-soft btn-sm" onclick="event.stopPropagation();pickFile('tgt')">浏览</button>
-          </div>
-
-          <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
-
-          <div class="btn-row">
-            <button class="btn btn-primary" id="btnRun" onclick="startMerge('ask', false)">开始合并</button>
-            <button class="btn btn-outline" onclick="clearAll()">清空</button>
-          </div>
-
-          <div class="result-banner" id="resultBanner">
-            <div class="result-text" id="resultText">合并完成</div>
-            <div style="display:flex;gap:6px;flex-shrink:0">
-              <button class="btn btn-primary btn-sm" style="min-width:auto;flex:none" onclick="openResultFile()">打开表格</button>
-              <button class="btn btn-outline btn-sm" onclick="openResultFolder()">所在文件夹</button>
-            </div>
+            <div class="log-box" id="logBox">准备就绪。请选择「本月采购清单」与「配送分析表」后点击「开始合并」。</div>
           </div>
         </div>
 
         <div class="card" style="margin-bottom:0">
           <div class="card-hd">
-            <div class="card-title">运行日志</div>
-            <button class="chip-btn" style="padding:4px 10px;font-size:11.5px" onclick="copyLogs()">复制日志</button>
+            <div>
+              <div class="card-title">品类归类预览</div>
+              <div class="card-sub">本次合并各品类追加条数与预估金额</div>
+            </div>
+            <span class="pill" id="totalRowPill">0 条</span>
           </div>
-          <div class="log-box" id="logBox">准备就绪。请选择「本月采购清单」与「配送分析表」后点击「开始合并」。</div>
+          <div id="catList"></div>
+          <div style="margin-top:12px;font-size:12px;color:var(--muted);line-height:1.65">
+            • 自动延续原表序号、字体字号、金额公式与 <b>H:I</b> 合并单元格。<br/>
+            • 自动识别表尾合计行并在上方安全插入、同步扩展 <b>SUM</b> 公式。<br/>
+            • 内置重复日期/重复条目防呆检测与金额核对提醒。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 模式 B：通用规则驱动 Excel 自动分类（Beta） -->
+    <div id="panelGeneral" style="display:none">
+      <div class="grid-gen-top">
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-hd">
+            <div>
+              <div class="card-title">1. 导入任意 Excel 并选择分类字段</div>
+              <div class="card-sub">纯离线本地解析 .xls / .xlsx，无需 API Key，不修改原始文件</div>
+            </div>
+            <span class="pill">通用分类 Beta</span>
+          </div>
+
+          <div class="drop-zone" id="dzGenSrc" onclick="pickFile('general')">
+            <div class="dz-left">
+              <div class="dz-badge">XL</div>
+              <div class="dz-info">
+                <div class="dz-title">待分类 Excel 表格</div>
+                <div class="dz-path" id="genPathText">点击选择或直接拖拽办公/仓库/商品等任意表格文件</div>
+              </div>
+            </div>
+            <button class="btn btn-soft btn-sm" onclick="event.stopPropagation();pickFile('general')">浏览</button>
+          </div>
+
+          <div class="gen-form-grid">
+            <div>
+              <label class="field-lbl">工作表</label>
+              <select class="input" id="genSheet" onchange="onGenSheetChange()"></select>
+            </div>
+            <div>
+              <label class="field-lbl">表头行号</label>
+              <input class="input" id="genHeaderRow" type="number" min="1" value="1" />
+            </div>
+            <div>
+              <label class="field-lbl">待分类字段列</label>
+              <select class="input" id="genTargetCol"></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-hd">
+            <div>
+              <div class="card-title">2. 选择分类场景（Profile）并执行</div>
+              <div class="card-sub">规则可自由增删，不改代码即可适配新行业</div>
+            </div>
+            <button class="chip-btn" style="padding:4px 10px;font-size:11.5px" onclick="openProfileEditorFromGen()">编辑规则</button>
+          </div>
+
+          <label class="field-lbl">分类规则场景</label>
+          <select class="input" id="genProfileSelect" onchange="onGenProfileChange()" style="margin-bottom:10px"></select>
+
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink);margin-bottom:12px;cursor:pointer">
+            <input type="checkbox" id="chkSplitSheets" style="accent-color:var(--accent);width:15px;height:15px" />
+            <span>导出时按分类额外拆分独立工作表（保留三表汇总）</span>
+          </label>
+
+          <div class="btn-row">
+            <button class="btn btn-soft" style="flex:1" id="btnGenPreview" onclick="runGeneralPreview()">运行预览</button>
+            <button class="btn btn-primary" style="flex:1" id="btnGenExport" onclick="runGeneralExport()">导出结果 Excel</button>
+          </div>
+
+          <div class="result-banner" id="genResultBanner">
+            <div class="result-text" id="genResultText">导出完成</div>
+            <div style="display:flex;gap:6px;flex-shrink:0">
+              <button class="btn btn-primary btn-sm" style="min-width:auto;flex:none" onclick="openGenResultFile()">打开</button>
+              <button class="btn btn-outline btn-sm" onclick="openGenResultFolder()">目录</button>
+            </div>
+          </div>
         </div>
       </div>
 
+      <!-- 通用分类结果预览卡片 -->
       <div class="card" style="margin-bottom:0">
-        <div class="card-hd">
+        <div class="card-hd" style="flex-wrap:wrap">
           <div>
-            <div class="card-title">品类归类预览</div>
-            <div class="card-sub">本次合并各品类追加条数与预估金额</div>
+            <div class="card-title">3. 分类结果预览 · 冲突与未匹配追踪</div>
+            <div class="card-sub" id="genPreviewMeta">选择文件并点击「运行预览」后，可查看每条命中规则并现场修正</div>
           </div>
-          <span class="pill" id="totalRowPill">0 条</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <button class="chip-btn active-filter" data-gfilter="all" onclick="setGenFilter('all')">全部</button>
+            <button class="chip-btn" data-gfilter="conflict" onclick="setGenFilter('conflict')">冲突</button>
+            <button class="chip-btn" data-gfilter="unmatched" onclick="setGenFilter('unmatched')">未匹配</button>
+            <button class="chip-btn" data-gfilter="matched" onclick="setGenFilter('matched')">已分类</button>
+            <button class="btn btn-soft btn-sm" id="btnSaveOverrides" style="display:none" onclick="saveGenOverridesToDict()">记住修正到词典</button>
+          </div>
         </div>
-        <div id="catList"></div>
-        <div style="margin-top:12px;font-size:12px;color:var(--muted);line-height:1.65">
-          • 自动延续原表序号、字体字号、金额公式与 <b>H:I</b> 合并单元格。<br/>
-          • 自动识别表尾合计行并在上方安全插入、同步扩展 <b>SUM</b> 公式。<br/>
-          • 内置重复日期/重复条目防呆检测与源表金额差异核对提示。
+
+        <div class="gen-stat-strip" id="genStatStrip"></div>
+
+        <div class="gen-table-wrap">
+          <table class="gen-table">
+            <thead>
+              <tr>
+                <th style="width:58px">行号</th>
+                <th>待分类文本</th>
+                <th style="width:94px">状态</th>
+                <th style="width:145px">分类 / 人工修正</th>
+                <th>命中规则 · 冲突候选 · 离线推荐</th>
+              </tr>
+            </thead>
+            <tbody id="genTableBody">
+              <tr><td colspan="5" style="text-align:center;color:var(--muted);padding:26px">尚未载入数据。您可以直接导入 <code>examples/office/input_sample.xlsx</code> 体验通用分类。</td></tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
@@ -106,59 +221,97 @@
   <section class="view" id="v-dash">
     <div class="kpi-grid">
       <div class="kpi-card">
-        <div class="kpi-lbl">累计合并次数</div>
+        <div class="kpi-lbl">食堂累计合并次数</div>
         <div class="kpi-val" id="kpiRuns">0</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-lbl">累计整理条目</div>
+        <div class="kpi-lbl">食堂累计整理条目</div>
         <div class="kpi-val" id="kpiRows">0</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-lbl">累计核算金额（元）</div>
-        <div class="kpi-val" id="kpiAmt">¥0</div>
+        <div class="kpi-lbl">通用分类导出次数</div>
+        <div class="kpi-val" id="kpiGenRuns">0</div>
       </div>
     </div>
 
     <div class="card">
       <div class="card-hd">
         <div>
-          <div class="card-title">最近一次合并 · 五大品类条数分布</div>
+          <div class="card-title">最近一次食堂合并 · 五大品类条数分布</div>
           <div class="card-sub" id="dashLastMeta">暂无合并记录</div>
         </div>
+        <span class="pill" id="kpiAmtPill">累计核算 ¥0</span>
       </div>
       <div class="chart-wrap" id="dashChart"></div>
     </div>
 
-    <div class="card" style="margin-bottom:0">
-      <div class="card-hd">
-        <div class="card-title">最近合并记录</div>
-        <span class="pill" id="histCountPill">0 条记录</span>
+    <div class="grid-two">
+      <div class="card" style="margin-bottom:0">
+        <div class="card-hd">
+          <div class="card-title">食堂合并历史</div>
+          <span class="pill" id="histCountPill">0 条</span>
+        </div>
+        <div id="histList"></div>
       </div>
-      <div id="histList"></div>
+
+      <div class="card" style="margin-bottom:0">
+        <div class="card-hd">
+          <div class="card-title">通用分类导出历史（Beta）</div>
+          <span class="pill" id="genHistCountPill">0 条</span>
+        </div>
+        <div id="genHistList"></div>
+      </div>
     </div>
   </section>
 
-  <!-- 视图 3：分类词典 -->
+  <!-- 视图 3：规则场景与分类词典 -->
   <section class="view" id="v-dict">
+    <div class="card">
+      <div class="card-hd" style="flex-wrap:wrap">
+        <div>
+          <div class="card-title">场景规则配置器（无需改代码自定义分类体系）</div>
+          <div class="card-sub">支持调整优先级（数字越小越优先，同优先级自动做冲突检测）、关键词与负向排除词</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-outline btn-sm" onclick="createNewProfile()">+ 新建场景</button>
+          <button class="btn btn-outline btn-sm" onclick="importProfileJson()">导入场景</button>
+          <button class="btn btn-outline btn-sm" onclick="exportProfileJson()">导出场景</button>
+        </div>
+      </div>
+
+      <div class="prof-top-bar">
+        <select class="input" id="edProfileSelect" onchange="loadProfileIntoEditor(this.value)"></select>
+        <input class="input" id="edProfileName" placeholder="场景显示名称" />
+        <button class="btn btn-primary btn-sm" onclick="saveCurrentProfile()">保存场景规则</button>
+        <button class="btn btn-outline btn-sm" id="btnResetOrDelProf" onclick="deleteOrResetProfile()">恢复默认</button>
+      </div>
+
+      <div id="edCatList" class="ed-cat-list"></div>
+
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn btn-soft btn-sm" onclick="addEditorCategoryRow()">+ 新增一个分类</button>
+      </div>
+    </div>
+
     <div class="card" style="margin-bottom:0">
       <div class="card-hd">
         <div>
-          <div class="card-title">新品名分类记忆词典</div>
-          <div class="card-sub">人工确认并记住的品名会保存在本机，后续合并优先自动归类</div>
+          <div class="card-title">当前场景精确记忆词典（最高优先级）</div>
+          <div class="card-sub">按场景独立存储；人工确认记住的品名会优先精确命中</div>
         </div>
         <span class="pill" id="dictCountPill">0 条规则</span>
       </div>
 
       <div class="dict-add-row">
-        <input class="input" id="inDictName" placeholder="输入品名，如：手撕包菜" />
+        <input class="input" id="inDictName" placeholder="输入精确品名/物料名" />
         <select class="input" id="inDictCat"></select>
-        <button class="btn btn-primary btn-sm" style="min-width:86px" onclick="addDictRule()">添加规则</button>
+        <button class="btn btn-primary btn-sm" style="min-width:86px" onclick="addDictRule()">添加词条</button>
       </div>
 
       <div class="dict-toolbar">
-        <input class="input" id="inDictSearch" placeholder="搜索已记住的品名或品类…" oninput="renderDict()" />
-        <button class="btn btn-outline btn-sm" onclick="exportDictRules()">导出 JSON</button>
-        <button class="btn btn-soft btn-sm" onclick="importDictRules()">导入 JSON</button>
+        <input class="input" id="inDictSearch" placeholder="搜索当前场景的记忆词条…" oninput="renderDict()" />
+        <button class="btn btn-outline btn-sm" onclick="exportDictRules()">导出词典</button>
+        <button class="btn btn-soft btn-sm" onclick="importDictRules()">导入词典</button>
       </div>
 
       <div class="dict-list" id="dictList"></div>
@@ -180,13 +333,14 @@
 
     <div class="card" style="margin-bottom:0">
       <div class="card-hd">
-        <div class="card-title">开源说明与问题反馈</div>
-        <span class="pill">MIT 开源 · 完全离线 · v1.3.8-stable</span>
+        <div class="card-title">开源说明与 Beta 测试反馈</div>
+        <span class="pill">MIT 开源 · Local-first · v1.3.8-beta</span>
       </div>
       <div style="font-size:13px;color:var(--muted);line-height:1.75;margin-bottom:12px">
-        本软件基于 <b>MIT 协议开源</b>，坚持 <b>Local-first · Rule-based · Privacy-conscious</b> 原则。<br/>
-        核心合并引擎完全在本地离线运行，不依赖外部 API、不上传任何表格数据，也不改动原始表格文件。<br/>
-        如在使用中发现 BUG 或有功能建议，欢迎前往 <b>GitHub Issues</b> 提交反馈。
+        <b>CanteenMergeTool v1.3.8-beta</b> 坚持 <b>Local-first · Rule-based · Privacy-conscious</b> 原则：<br/>
+        • <b>零 API 依赖与纯离线</b>：所有 Excel 读写、规则匹配、冲突检测与导出均在本地完成；<br/>
+        • <b>双模式并行</b>：原食堂合并功能保持 100% 稳定兼容，通用分类 Beta 支持零代码适配办公、仓库、商品等多行业表格；<br/>
+        • 欢迎前往 <b>GitHub Issues</b> 提交错误案例、新行业模板建议与 Beta 测试反馈。
       </div>
       <div class="btn-row">
         <button class="btn btn-soft btn-sm" onclick="openIssues()">前往 GitHub Issues 反馈</button>
@@ -201,12 +355,12 @@
   <nav class="dock">
     <button class="dock-btn active" data-tab="work" onclick="switchTab('work')">工作台</button>
     <button class="dock-btn" data-tab="dash" onclick="switchTab('dash')">仪表盘</button>
-    <button class="dock-btn" data-tab="dict" onclick="switchTab('dict')">分类词典</button>
+    <button class="dock-btn" data-tab="dict" onclick="switchTab('dict')">规则与词典</button>
     <button class="dock-btn" data-tab="themes" onclick="switchTab('themes')">皮肤</button>
   </nav>
 </div>
 
-<!-- 未分类品名快速归类模态框 -->
+<!-- 食堂未分类品名快速归类模态框 -->
 <div class="modal-mask" id="unknownMask">
   <div class="modal">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
@@ -217,21 +371,21 @@
     <div class="unk-list" id="unkList"></div>
     <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);margin-bottom:14px;cursor:pointer">
       <input type="checkbox" id="chkRemember" checked style="accent-color:var(--accent);width:16px;height:16px" />
-      <span>记住本次手动分类（自动加入「分类词典」，下次免重复选择）</span>
+      <span>记住本次手动分类（自动加入食堂词典，下次免重复选择）</span>
     </label>
     <div class="btn-row">
       <button class="btn btn-outline btn-sm" onclick="cancelUnknown()">取消</button>
-      <button class="btn btn-soft btn-sm" id="btnSkipUnknown" onclick="submitUnknown(true)">暂缓未选项并合并</button>
-      <button class="btn btn-primary btn-sm" id="btnSubmitUnknown" onclick="submitUnknown(false)">确定并继续合并</button>
+      <button class="btn btn-soft btn-sm" onclick="submitUnknown(true)">暂缓未选项并合并</button>
+      <button class="btn btn-primary btn-sm" onclick="submitUnknown(false)">确定并继续合并</button>
     </div>
   </div>
 </div>
 
-<!-- 重复合并防呆确认模态框 -->
+<!-- 食堂重复合并防呆确认模态框 -->
 <div class="modal-mask" id="dupMask">
   <div class="modal">
     <div class="modal-title">检测到与目标表重叠的记录</div>
-    <div class="modal-sub" id="dupSummary">发现部分采购记录可能已存在于目标配送分析表中，请选择处理方式：</div>
+    <div class="modal-sub">发现部分采购记录可能已存在于目标配送分析表中，请选择处理方式：</div>
     <div class="dup-box" id="dupDetail"></div>
     <div class="btn-row" style="margin-top:14px">
       <button class="btn btn-outline btn-sm" onclick="resolveDuplicates('cancel')">取消</button>
