@@ -1,4 +1,4 @@
-name: Test & Build Windows EXE
+name: Test & Build Windows EXE (Stable)
 
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install openpyxl xlrd pywebview pyinstaller
+          pip install -r requirements.txt
 
       - name: Run core self-test
         shell: pwsh
@@ -36,5 +36,5 @@ jobs:
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CanteenMergeTool-Windows-EXE
+          name: CanteenMergeTool-v1.3.8-stable-Windows-EXE
           path: dist/*.exe
