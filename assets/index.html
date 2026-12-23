@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>食堂配送分析合并工具</title>
+<title>食堂配送分析合并工具 v1.3.8-stable</title>
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -15,7 +15,7 @@
       <div class="brand-mark">食</div>
       <div>
         <div class="brand-title">食堂配送分析合并工具</div>
-        <div class="brand-sub">采购清单 → 配送分析表自动归类合并 · 离线现代桌面版 v1.3.6</div>
+        <div class="brand-sub">采购清单 → 配送分析表自动归类合并 · 离线稳定版 v1.3.8-stable</div>
       </div>
     </div>
     <div class="top-actions">
@@ -62,7 +62,7 @@
           <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
 
           <div class="btn-row">
-            <button class="btn btn-primary" id="btnRun" onclick="startMerge()">开始合并</button>
+            <button class="btn btn-primary" id="btnRun" onclick="startMerge('ask', false)">开始合并</button>
             <button class="btn btn-outline" onclick="clearAll()">清空</button>
           </div>
 
@@ -93,9 +93,10 @@
           <span class="pill" id="totalRowPill">0 条</span>
         </div>
         <div id="catList"></div>
-        <div style="margin-top:12px;font-size:12px;color:var(--muted);line-height:1.6">
+        <div style="margin-top:12px;font-size:12px;color:var(--muted);line-height:1.65">
           • 自动延续原表序号、字体字号、金额公式与 <b>H:I</b> 合并单元格。<br/>
-          • 遇到无法自动归类的新品名时，会弹出快速胶囊选择框，勾选「记住分类」后下次自动识别。
+          • 自动识别表尾合计行并在上方安全插入、同步扩展 <b>SUM</b> 公式。<br/>
+          • 内置重复日期/重复条目防呆检测与源表金额差异核对提示。
         </div>
       </div>
     </div>
@@ -154,6 +155,12 @@
         <button class="btn btn-primary btn-sm" style="min-width:86px" onclick="addDictRule()">添加规则</button>
       </div>
 
+      <div class="dict-toolbar">
+        <input class="input" id="inDictSearch" placeholder="搜索已记住的品名或品类…" oninput="renderDict()" />
+        <button class="btn btn-outline btn-sm" onclick="exportDictRules()">导出 JSON</button>
+        <button class="btn btn-soft btn-sm" onclick="importDictRules()">导入 JSON</button>
+      </div>
+
       <div class="dict-list" id="dictList"></div>
     </div>
   </section>
@@ -174,11 +181,11 @@
     <div class="card" style="margin-bottom:0">
       <div class="card-hd">
         <div class="card-title">开源说明与问题反馈</div>
-        <span class="pill">MIT 开源 · 完全离线</span>
+        <span class="pill">MIT 开源 · 完全离线 · v1.3.8-stable</span>
       </div>
       <div style="font-size:13px;color:var(--muted);line-height:1.75;margin-bottom:12px">
-        本软件基于 <b>MIT 协议开源</b>，面向食堂与餐饮后勤的日常采购清单与配送分析表整理场景。<br/>
-        核心合并引擎完全在本地离线运行，不上传任何表格数据，也不改动原始表格文件。<br/>
+        本软件基于 <b>MIT 协议开源</b>，坚持 <b>Local-first · Rule-based · Privacy-conscious</b> 原则。<br/>
+        核心合并引擎完全在本地离线运行，不依赖外部 API、不上传任何表格数据，也不改动原始表格文件。<br/>
         如在使用中发现 BUG 或有功能建议，欢迎前往 <b>GitHub Issues</b> 提交反馈。
       </div>
       <div class="btn-row">
@@ -202,16 +209,34 @@
 <!-- 未分类品名快速归类模态框 -->
 <div class="modal-mask" id="unknownMask">
   <div class="modal">
-    <div class="modal-title">有几个新品名需要确认品类</div>
-    <div class="modal-sub">轻点对应品类胶囊即可完成归类；未选择的品名本次将暂缓合并。</div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
+      <div class="modal-title" style="margin-bottom:0">有几个新品名需要确认品类</div>
+      <span class="pill" id="unkProgressPill">已选 0 / 0</span>
+    </div>
+    <div class="modal-sub">轻点对应品类胶囊即可归类；如需先跳过部分品名，可点击「暂缓未选项并合并」。</div>
     <div class="unk-list" id="unkList"></div>
     <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);margin-bottom:14px;cursor:pointer">
       <input type="checkbox" id="chkRemember" checked style="accent-color:var(--accent);width:16px;height:16px" />
       <span>记住本次手动分类（自动加入「分类词典」，下次免重复选择）</span>
     </label>
     <div class="btn-row">
-      <button class="btn btn-outline" onclick="cancelUnknown()">取消</button>
-      <button class="btn btn-primary" onclick="submitUnknown()">确定并继续合并</button>
+      <button class="btn btn-outline btn-sm" onclick="cancelUnknown()">取消</button>
+      <button class="btn btn-soft btn-sm" id="btnSkipUnknown" onclick="submitUnknown(true)">暂缓未选项并合并</button>
+      <button class="btn btn-primary btn-sm" id="btnSubmitUnknown" onclick="submitUnknown(false)">确定并继续合并</button>
+    </div>
+  </div>
+</div>
+
+<!-- 重复合并防呆确认模态框 -->
+<div class="modal-mask" id="dupMask">
+  <div class="modal">
+    <div class="modal-title">检测到与目标表重叠的记录</div>
+    <div class="modal-sub" id="dupSummary">发现部分采购记录可能已存在于目标配送分析表中，请选择处理方式：</div>
+    <div class="dup-box" id="dupDetail"></div>
+    <div class="btn-row" style="margin-top:14px">
+      <button class="btn btn-outline btn-sm" onclick="resolveDuplicates('cancel')">取消</button>
+      <button class="btn btn-soft btn-sm" onclick="resolveDuplicates('force')">全部强制追加</button>
+      <button class="btn btn-primary btn-sm" onclick="resolveDuplicates('skip')">跳过重复项并继续</button>
     </div>
   </div>
 </div>

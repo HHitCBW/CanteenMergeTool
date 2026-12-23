@@ -1,4 +1,4 @@
-// 食堂配送分析合并工具 — 前端交互控制器
+// 食堂配送分析合并工具 v1.3.8-stable — 前端交互控制器
 const CATS = window.APP_CATS;
 const CAT_COLORS = window.APP_CAT_COLORS;
 const PALETTES = window.APP_PALETTES;
@@ -15,7 +15,8 @@ let appState = {
   customRules: {},
   history: [],
   pendingUnknown: [],
-  tempManual: {}
+  tempManual: {},
+  activeDupPolicy: 'ask'
 };
 
 function esc(s) {
@@ -28,7 +29,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
 }
 
 function applyTheme() {
@@ -63,14 +64,14 @@ function renderThemeGrid() {
   el.innerHTML = Object.keys(PALETTES).map(id => {
     const t = PALETTES[id];
     const p = appState.dark ? t.dark : t.light;
-    return `<button class="theme-card ${appState.theme===id?'active':''}" onclick="selectTheme('${id}')">
+    return `<button class="theme-card ${appState.theme===id?'active':''}" data-theme="${esc(id)}">
       <div class="swatch-row">
         <span class="swatch" style="background:${p.bg}"></span>
         <span class="swatch" style="background:${p.surface}"></span>
         <span class="swatch" style="background:${p.accent}"></span>
       </div>
-      <div class="theme-name">${t.name}</div>
-      <div class="theme-tag">${t.tag}</div>
+      <div class="theme-name">${esc(t.name)}</div>
+      <div class="theme-tag">${esc(t.tag)}</div>
     </button>`;
   }).join('');
 }
@@ -115,7 +116,7 @@ function renderCategories() {
     const pct = total > 0 ? Math.max(cnt > 0 ? 6 : 0, Math.round((cnt / maxC) * 100)) : 0;
     return `<div class="cat-item">
       <div class="cat-top">
-        <div class="cat-name"><span class="cat-dot" style="background:${CAT_COLORS[i]}"></span>${cat}</div>
+        <div class="cat-name"><span class="cat-dot" style="background:${CAT_COLORS[i]}"></span>${esc(cat)}</div>
         <div class="cat-num">${cnt} 条${amt > 0 ? `<span class="cat-amt">¥${amt.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})}</span>` : ''}</div>
       </div>
       <div class="cat-bar"><div class="cat-bar-fill" style="width:${pct}%;background:${CAT_COLORS[i]}"></div></div>
@@ -147,30 +148,41 @@ function renderDashboard() {
     return `<div class="bar-col">
       <div class="bar-val">${v > 0 ? v : ''}</div>
       <div class="bar-track"><div class="bar-fill" style="height:${h}%;background:${CAT_COLORS[i]};opacity:${v>0?1:0.22}"></div></div>
-      <div class="bar-lbl">${shortLbl}</div>
+      <div class="bar-lbl">${esc(shortLbl)}</div>
     </div>`;
   }).join('');
 
   if (!hist.length) {
     document.getElementById('histList').innerHTML = '<div style="font-size:13px;color:var(--muted);padding:12px 0">暂无合并历史记录。</div>';
   } else {
-    document.getElementById('histList').innerHTML = hist.map(h => `
+    document.getElementById('histList').innerHTML = hist.map((h, idx) => `
       <div class="hist-row">
         <div style="min-width:0">
           <div class="hist-title">${esc(h.out_name || h.tgt_name)}</div>
           <div class="hist-meta">${esc(h.time)} · 追加 ${h.total_rows} 条 · 预估 ¥${Number(h.total_amount||0).toFixed(2)}</div>
         </div>
-        <button class="btn btn-soft btn-sm" onclick="openPath('${esc(h.out_path).replace(/\\/g,'\\\\')}')">打开</button>
+        <button class="btn btn-soft btn-sm" data-hist-idx="${idx}">打开</button>
       </div>
     `).join('');
   }
 }
 
 function renderDict() {
-  const entries = Object.entries(appState.customRules || {});
-  document.getElementById('dictCountPill').textContent = entries.length + ' 条规则';
+  const allEntries = Object.entries(appState.customRules || {});
+  const qEl = document.getElementById('inDictSearch');
+  const q = qEl ? qEl.value.trim().toLowerCase() : '';
+  const entries = q
+    ? allEntries.filter(([name, cat]) => name.toLowerCase().includes(q) || cat.toLowerCase().includes(q))
+    : allEntries;
+
+  document.getElementById('dictCountPill').textContent = q
+    ? `${entries.length} / ${allEntries.length} 条规则`
+    : `${allEntries.length} 条规则`;
+
   if (!entries.length) {
-    document.getElementById('dictList').innerHTML = '<div style="font-size:13px;color:var(--muted);padding:14px 4px">暂无自定义规则。合并遇到新品名时勾选「记住分类」会自动收录到这里，也可在上方手动添加。</div>';
+    document.getElementById('dictList').innerHTML = q
+      ? '<div style="font-size:13px;color:var(--muted);padding:14px 4px">未找到匹配的词典规则。</div>'
+      : '<div style="font-size:13px;color:var(--muted);padding:14px 4px">暂无自定义规则。合并遇到新品名时勾选「记住分类」会自动收录到这里，也可在上方手动添加。</div>';
     return;
   }
   document.getElementById('dictList').innerHTML = entries.map(([name, cat]) => `
@@ -179,7 +191,7 @@ function renderDict() {
         <b style="color:var(--navy)">${esc(name)}</b>
         <span class="pill" style="margin-left:8px">${esc(cat)}</span>
       </div>
-      <button class="btn btn-outline btn-sm" onclick="removeDictRule('${esc(name).replace(/'/g,"\\'")}')">删除</button>
+      <button class="btn btn-outline btn-sm" data-del-name="${esc(name)}">删除</button>
     </div>
   `).join('');
 }
@@ -191,6 +203,7 @@ async function addDictRule() {
   if (window.pywebview) {
     const res = await window.pywebview.api.set_custom_rule(name, cat);
     appState.customRules = res.custom_rules || {};
+    if (res.error) showToast(res.error);
   } else {
     appState.customRules[name] = cat;
   }
@@ -208,6 +221,25 @@ async function removeDictRule(name) {
   }
   renderDict();
   showToast('已删除规则');
+}
+
+async function exportDictRules() {
+  if (!window.pywebview) return;
+  const res = await window.pywebview.api.export_rules();
+  if (res && res.ok) showToast(`已导出 ${res.count} 条规则`);
+  else if (res && !res.cancelled) showToast('导出失败：' + (res.error || '未知错误'));
+}
+
+async function importDictRules() {
+  if (!window.pywebview) return;
+  const res = await window.pywebview.api.import_rules();
+  if (res && res.ok) {
+    appState.customRules = res.custom_rules || appState.customRules;
+    renderDict();
+    showToast(`已导入 ${res.count} 条规则`);
+  } else if (res && !res.cancelled) {
+    showToast('导入失败：' + (res.error || '未知错误'));
+  }
 }
 
 function updateFileDisplay() {
@@ -251,6 +283,7 @@ function clearAll() {
   appState.tgtPath = '';
   appState.lastOutPath = '';
   appState.tempManual = {};
+  appState.activeDupPolicy = 'ask';
   CATS.forEach(c => { appState.counts[c] = 0; appState.amounts[c] = 0; });
   document.getElementById('progFill').style.width = '0%';
   document.getElementById('resultBanner').classList.remove('show');
@@ -260,7 +293,7 @@ function clearAll() {
   renderCategories();
 }
 
-async function startMerge() {
+async function startMerge(dupPolicy = 'ask', skipUnknown = false) {
   if (appState.running) return;
   if (!appState.srcPath || !appState.tgtPath) {
     showToast('请先选好采购清单和配送分析表');
@@ -270,6 +303,7 @@ async function startMerge() {
     showToast('目标配送分析表必须是 .xlsx 格式');
     return;
   }
+  appState.activeDupPolicy = dupPolicy;
   appState.running = true;
   document.getElementById('btnRun').disabled = true;
   document.getElementById('btnRun').textContent = '正在合并…';
@@ -281,11 +315,52 @@ async function startMerge() {
   appendLog('— 开始读取并归类表格…');
 
   if (window.pywebview) {
-    window.pywebview.api.run_merge(appState.srcPath, appState.tgtPath, appState.tempManual);
+    window.pywebview.api.run_merge(
+      appState.srcPath,
+      appState.tgtPath,
+      appState.tempManual,
+      dupPolicy,
+      skipUnknown
+    );
   }
 }
 
 window.__onLog = function(line) { appendLog(line); };
+
+window.__onDuplicates = function(info) {
+  appState.running = false;
+  document.getElementById('btnRun').disabled = false;
+  document.getElementById('btnRun').textContent = '开始合并';
+  document.getElementById('progFill').style.width = '50%';
+  setStatus('检测到重复记录', 'busy');
+
+  const dates = (info.overlap_dates || []).join('、') || '无';
+  const samples = (info.sample_names || []).join('、');
+  document.getElementById('dupDetail').innerHTML = `
+    <div><b>源文件总记录数：</b>${info.total_src || 0} 条</div>
+    <div><b>完全重复条目数：</b>${info.exact_count || 0} 条</div>
+    <div><b>重叠送货日期：</b>${esc(dates)}</div>
+    ${samples ? `<div><b>重复品名示例：</b>${esc(samples)}</div>` : ''}
+  `;
+  document.getElementById('dupMask').classList.add('show');
+};
+
+function resolveDuplicates(action) {
+  document.getElementById('dupMask').classList.remove('show');
+  if (action === 'cancel') {
+    setStatus('已取消', 'ok');
+    appendLog('— 已取消合并（检测到重复记录）。');
+    return;
+  }
+  appendLog(action === 'skip' ? '— 用户选择：跳过重复项并继续合并…' : '— 用户选择：强制追加全部条目…');
+  startMerge(action, false);
+}
+
+function updateUnknownProgress() {
+  const total = appState.pendingUnknown.length;
+  const picked = appState.pendingUnknown.filter(n => !!appState.tempManual[n]).length;
+  document.getElementById('unkProgressPill').textContent = `已选 ${picked} / ${total}`;
+}
 
 window.__onUnknown = function(items) {
   appState.running = false;
@@ -295,42 +370,54 @@ window.__onUnknown = function(items) {
   setStatus('待确认新品名', 'busy');
   appState.pendingUnknown = items || [];
   const box = document.getElementById('unkList');
-  box.innerHTML = appState.pendingUnknown.map((name, idx) => `
-    <div class="unk-row">
+  box.innerHTML = appState.pendingUnknown.map((name, idx) => {
+    const cur = appState.tempManual[name] || '';
+    return `<div class="unk-row" data-unk-idx="${idx}">
       <div class="unk-name">${idx + 1}. ${esc(name)}</div>
-      <div class="cat-pills" data-name="${esc(name)}">
-        ${CATS.map(c => `<button class="cat-pill" onclick="pickUnkCat(this, '${esc(name).replace(/'/g,"\\'")}', '${c}')">${c}</button>`).join('')}
+      <div class="cat-pills">
+        ${CATS.map(c => `<button class="cat-pill ${cur===c?'active':''}" data-unk-idx="${idx}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
       </div>
-    </div>
-  `).join('');
+    </div>`;
+  }).join('');
+  updateUnknownProgress();
   document.getElementById('unknownMask').classList.add('show');
 };
-
-function pickUnkCat(btn, name, cat) {
-  appState.tempManual[name] = cat;
-  btn.parentElement.querySelectorAll('.cat-pill').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
-}
 
 function cancelUnknown() {
   document.getElementById('unknownMask').classList.remove('show');
   setStatus('已取消', 'ok');
 }
 
-async function submitUnknown() {
+async function submitUnknown(allowSkip) {
   const remember = document.getElementById('chkRemember').checked;
   const picked = {};
-  appState.pendingUnknown.forEach(n => {
+  const missingIdx = [];
+  appState.pendingUnknown.forEach((n, idx) => {
     if (appState.tempManual[n]) picked[n] = appState.tempManual[n];
+    else missingIdx.push(idx);
   });
+
+  if (!allowSkip && missingIdx.length > 0) {
+    document.querySelectorAll('#unkList .unk-row').forEach(el => {
+      const idx = Number(el.dataset.unkIdx);
+      el.classList.toggle('unpicked', missingIdx.includes(idx));
+    });
+    showToast(`还有 ${missingIdx.length} 个新品名未选品类；如需先跳过请点击「暂缓未选项并合并」`);
+    return;
+  }
+
   document.getElementById('unknownMask').classList.remove('show');
   if (remember && Object.keys(picked).length && window.pywebview) {
     const res = await window.pywebview.api.batch_save_rules(picked);
     appState.customRules = res.custom_rules || {};
     renderDict();
   }
-  appendLog(`已指定 ${Object.keys(picked).length} 个新品名分类，继续合并…`);
-  startMerge();
+  appendLog(
+    allowSkip && missingIdx.length > 0
+      ? `已指定 ${Object.keys(picked).length} 个新品名分类，暂缓 ${missingIdx.length} 个未选品名，继续合并…`
+      : `已指定 ${Object.keys(picked).length} 个新品名分类，继续合并…`
+  );
+  startMerge(appState.activeDupPolicy, allowSkip);
 }
 
 window.__onMergeDone = function(res) {
@@ -351,7 +438,10 @@ window.__onMergeDone = function(res) {
   appState.history = res.history || appState.history;
   document.getElementById('progFill').style.width = '100%';
   setStatus('合并完成', 'ok');
-  document.getElementById('resultText').textContent = `✓ 已生成：${res.out_name}（共 ${st.total_rows} 条）`;
+  const skippedNote = st.skipped_unknown && st.skipped_unknown.length
+    ? `，暂缓 ${st.skipped_unknown.length} 个未分类品名`
+    : '';
+  document.getElementById('resultText').textContent = `✓ 已生成：${res.out_name}（共 ${st.total_rows} 条${skippedNote}）`;
   document.getElementById('resultBanner').classList.add('show');
   appendLog(`✓ 完成！输出文件：${appState.lastOutPath}`);
   renderCategories();
@@ -378,6 +468,38 @@ function openIssues() {
   }
 }
 
+// 事件委托：彻底消除内联 onclick 字符串转义风险
+document.getElementById('themeGrid').addEventListener('click', e => {
+  const card = e.target.closest('[data-theme]');
+  if (card) selectTheme(card.dataset.theme);
+});
+
+document.getElementById('histList').addEventListener('click', e => {
+  const btn = e.target.closest('[data-hist-idx]');
+  if (!btn) return;
+  const rec = (appState.history || [])[Number(btn.dataset.histIdx)];
+  if (rec && rec.out_path) openPath(rec.out_path);
+});
+
+document.getElementById('dictList').addEventListener('click', e => {
+  const btn = e.target.closest('[data-del-name]');
+  if (btn) removeDictRule(btn.dataset.delName);
+});
+
+document.getElementById('unkList').addEventListener('click', e => {
+  const pill = e.target.closest('.cat-pill');
+  if (!pill) return;
+  const idx = Number(pill.dataset.unkIdx);
+  const name = appState.pendingUnknown[idx];
+  const cat = pill.dataset.cat;
+  if (!name || !cat) return;
+  appState.tempManual[name] = cat;
+  const row = pill.closest('.unk-row');
+  row.classList.remove('unpicked');
+  row.querySelectorAll('.cat-pill').forEach(b => b.classList.toggle('active', b === pill));
+  updateUnknownProgress();
+});
+
 ['dzSrc', 'dzTgt'].forEach(id => {
   const el = document.getElementById(id);
   el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('dragover'); });
@@ -403,9 +525,10 @@ window.__initFromPython = function(init) {
   renderCategories();
   renderDashboard();
   renderDict();
+  if (init.last_error) showToast(init.last_error);
 };
 
-document.getElementById('inDictCat').innerHTML = CATS.map(c => `<option value="${c}">${c}</option>`).join('');
+document.getElementById('inDictCat').innerHTML = CATS.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
 applyTheme();
 renderCategories();
 renderDashboard();
