@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>CanteenMergeTool v1.3.8-beta</title>
+<title>CanteenMergeTool v1.3.9</title>
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -14,16 +14,19 @@
     <div class="brand">
       <div class="brand-mark">食</div>
       <div>
-        <div class="brand-title">CanteenMergeTool <span class="beta-badge">v1.3.8-beta</span></div>
+        <div class="brand-title">CanteenMergeTool <span class="beta-badge" id="verBadge">v1.3.9</span></div>
         <div class="brand-sub" id="brandSub">Local-first · 规则驱动 · 食堂合并与通用 Excel 自动分类</div>
       </div>
     </div>
     <div class="top-actions">
       <div class="mode-switch" role="tablist">
         <button class="mode-btn active" id="btnModeCanteen" onclick="switchMode('canteen')">食堂合并</button>
-        <button class="mode-btn" id="btnModeGeneral" onclick="switchMode('general')">通用分类 Beta</button>
+        <button class="mode-btn" id="btnModeGeneral" onclick="switchMode('general')">通用分类</button>
       </div>
       <span class="status-pill"><span class="dot" id="statusDot"></span><span id="statusText">就绪</span></span>
+      <button class="chip-btn" id="btnCheckUpdate" onclick="manualCheckUpdate()" title="在应用内检测并更新到最新版本">
+        <span class="update-dot" id="updateDot"></span>检查更新
+      </button>
       <button class="chip-btn" id="btnDark" onclick="toggleDark()">☀️ 浅色</button>
     </div>
   </header>
@@ -108,24 +111,24 @@
       </div>
     </div>
 
-    <!-- 模式 B：通用规则驱动 Excel 自动分类（Beta） -->
+    <!-- 模式 B：通用规则驱动 Excel / CSV 自动分类 -->
     <div id="panelGeneral" style="display:none">
       <div class="grid-gen-top">
         <div class="card" style="margin-bottom:14px">
           <div class="card-hd">
             <div>
-              <div class="card-title">1. 导入任意 Excel 并选择分类字段</div>
-              <div class="card-sub">纯离线本地解析 .xls / .xlsx，无需 API Key，不修改原始文件</div>
+              <div class="card-title">1. 导入任意 Excel / CSV 并选择分类字段</div>
+              <div class="card-sub">纯离线本地解析 .xlsx / .xls / .csv，无需 API Key，不修改原始文件</div>
             </div>
-            <span class="pill">通用分类 Beta</span>
+            <span class="pill">通用分类模式</span>
           </div>
 
           <div class="drop-zone" id="dzGenSrc" onclick="pickFile('general')">
             <div class="dz-left">
               <div class="dz-badge">XL</div>
               <div class="dz-info">
-                <div class="dz-title">待分类 Excel 表格</div>
-                <div class="dz-path" id="genPathText">点击选择或直接拖拽办公/仓库/商品等任意表格文件</div>
+                <div class="dz-title">待分类表格文件</div>
+                <div class="dz-path" id="genPathText">点击选择或直接拖拽 .xlsx / .xls / .csv 办公/仓库/商品表格</div>
               </div>
             </div>
             <button class="btn btn-soft btn-sm" onclick="event.stopPropagation();pickFile('general')">浏览</button>
@@ -256,7 +259,7 @@
 
       <div class="card" style="margin-bottom:0">
         <div class="card-hd">
-          <div class="card-title">通用分类导出历史（Beta）</div>
+          <div class="card-title">通用分类导出历史</div>
           <span class="pill" id="genHistCountPill">0 条</span>
         </div>
         <div id="genHistList"></div>
@@ -333,16 +336,17 @@
 
     <div class="card" style="margin-bottom:0">
       <div class="card-hd">
-        <div class="card-title">开源说明与 Beta 测试反馈</div>
-        <span class="pill">MIT 开源 · Local-first · v1.3.8-beta</span>
+        <div class="card-title">关于版本与应用内更新</div>
+        <span class="pill">MIT 开源 · Local-first · v1.3.9</span>
       </div>
       <div style="font-size:13px;color:var(--muted);line-height:1.75;margin-bottom:12px">
-        <b>CanteenMergeTool v1.3.8-beta</b> 坚持 <b>Local-first · Rule-based · Privacy-conscious</b> 原则：<br/>
-        • <b>零 API 依赖与纯离线</b>：所有 Excel 读写、规则匹配、冲突检测与导出均在本地完成；<br/>
-        • <b>双模式并行</b>：原食堂合并功能保持 100% 稳定兼容，通用分类 Beta 支持零代码适配办公、仓库、商品等多行业表格；<br/>
-        • 欢迎前往 <b>GitHub Issues</b> 提交错误案例、新行业模板建议与 Beta 测试反馈。
+        <b>CanteenMergeTool v1.3.9</b> 坚持 <b>Local-first · Rule-based · Privacy-conscious</b> 原则：<br/>
+        • <b>零 API 依赖与纯离线</b>：所有 Excel / CSV 读写、规则匹配、冲突检测与导出均在本地完成；<br/>
+        • <b>双模式正式合流</b>：原食堂合并功能保持 100% 稳定兼容，通用分类支持零代码适配办公、仓库、商品等多行业表格；<br/>
+        • <b>纯应用内更新</b>：支持应用内静默检测、流式下载、SHA-256 完整性校验与一键热替换重启，无需跳转浏览器。
       </div>
       <div class="btn-row">
+        <button class="btn btn-primary btn-sm" style="flex:none;min-width:auto" onclick="manualCheckUpdate()">检查应用内更新</button>
         <button class="btn btn-soft btn-sm" onclick="openIssues()">前往 GitHub Issues 反馈</button>
         <button class="btn btn-outline btn-sm" onclick="copyLogs()">复制运行日志</button>
       </div>
@@ -391,6 +395,28 @@
       <button class="btn btn-outline btn-sm" onclick="resolveDuplicates('cancel')">取消</button>
       <button class="btn btn-soft btn-sm" onclick="resolveDuplicates('force')">全部强制追加</button>
       <button class="btn btn-primary btn-sm" onclick="resolveDuplicates('skip')">跳过重复项并继续</button>
+    </div>
+  </div>
+</div>
+
+<!-- 应用内更新模态框（不跳转浏览器，支持下载进度与 SHA-256 校验后热替换重启） -->
+<div class="modal-mask" id="updateMask">
+  <div class="modal">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
+      <div class="modal-title" style="margin-bottom:0" id="updTitle">发现新版本</div>
+      <span class="pill" id="updVerPill">v1.3.9</span>
+    </div>
+    <div class="modal-sub" id="updSub">支持在应用内直接下载、校验 SHA-256 并自动重启完成升级。</div>
+    <div class="upd-notes" id="updNotes"></div>
+    <div class="upd-meta" id="updMeta"></div>
+    <div id="updProgWrap" style="display:none;margin-top:10px">
+      <div class="prog-track" style="margin:0 0 6px"><div class="prog-fill" id="updProgFill"></div></div>
+      <div class="upd-prog-text" id="updProgText">准备下载…</div>
+    </div>
+    <div class="btn-row" style="margin-top:14px">
+      <button class="btn btn-outline btn-sm" id="btnUpdClose" onclick="closeUpdateModal()">稍后提醒</button>
+      <button class="btn btn-outline btn-sm" id="btnUpdCancel" style="display:none" onclick="cancelUpdateDownload()">取消下载</button>
+      <button class="btn btn-primary btn-sm" id="btnUpdAction" onclick="triggerUpdateAction()">立即应用内更新</button>
     </div>
   </div>
 </div>

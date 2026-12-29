@@ -1,4 +1,4 @@
-// CanteenMergeTool v1.3.8-beta — 双模式前端交互控制器（食堂合并 Stable + 通用规则驱动分类 Beta）
+// CanteenMergeTool v1.3.9 — 双模式前端交互控制器 + 纯应用内更新
 const CATS = window.APP_CATS;
 const CAT_COLORS = window.APP_CAT_COLORS;
 const PALETTES = window.APP_PALETTES;
@@ -29,7 +29,12 @@ let appState = {
   genPreview: null,
   genOverrides: {},
   genFilter: 'all',
-  genLastOutPath: ''
+  genLastOutPath: '',
+  // 应用内更新状态
+  version: 'v1.3.9',
+  updateInfo: null,
+  updateDownloading: false,
+  updateDownloadedPath: ''
 };
 
 function esc(s) {
@@ -118,8 +123,8 @@ function switchMode(mode) {
   document.getElementById('panelCanteen').style.display = appState.mode === 'canteen' ? '' : 'none';
   document.getElementById('panelGeneral').style.display = appState.mode === 'general' ? '' : 'none';
   document.getElementById('brandSub').textContent = appState.mode === 'general'
-    ? '通用 Excel 自动分类（Beta）· 纯离线规则引擎 · 冲突与未匹配 100% 可追溯'
-    : '采购清单 → 配送分析表自动归类合并 · 食堂 Stable 核心完整兼容';
+    ? '通用 Excel / CSV 自动分类 · 纯离线规则引擎 · 冲突与未匹配 100% 可追溯'
+    : '采购清单 → 配送分析表自动归类合并 · 食堂核心稳定兼容';
   switchTab('work');
   persistPrefs();
 }
@@ -406,31 +411,36 @@ function renderProfileSelectors() {
 async function loadGeneralFile(fullPath) {
   if (!window.pywebview) return;
   setStatus('解析表头中', 'busy');
-  const res = await window.pywebview.api.inspect_general_excel(fullPath);
-  if (!res || !res.ok) {
-    setStatus('解析失败', 'err');
-    showToast('读取失败：' + (res ? res.error : '未知错误'));
-    return;
-  }
-  appState.genPath = fullPath;
-  appState.genInfo = res.info;
-  appState.genOverrides = {};
-  appState.genPreview = null;
-  document.getElementById('genResultBanner').classList.remove('show');
-  const pathEl = document.getElementById('genPathText');
-  pathEl.textContent = fullPath;
-  pathEl.classList.add('has-file');
-  document.getElementById('dzGenSrc').classList.add('filled');
+  try {
+    const res = await window.pywebview.api.inspect_general_excel(fullPath);
+    if (!res || !res.ok) {
+      setStatus('解析失败', 'err');
+      showToast('读取失败：' + (res ? res.error : '未知错误'));
+      return;
+    }
+    appState.genPath = fullPath;
+    appState.genInfo = res.info;
+    appState.genOverrides = {};
+    appState.genPreview = null;
+    document.getElementById('genResultBanner').classList.remove('show');
+    const pathEl = document.getElementById('genPathText');
+    pathEl.textContent = fullPath;
+    pathEl.classList.add('has-file');
+    document.getElementById('dzGenSrc').classList.add('filled');
 
-  const sheets = res.info.sheets || [];
-  document.getElementById('genSheet').innerHTML = sheets.map(s =>
-    `<option value="${esc(s.name)}">${esc(s.name)}（约 ${s.data_rows} 行）</option>`
-  ).join('');
-  document.getElementById('genSheet').value = res.info.default_sheet;
-  onGenSheetChange();
-  setStatus('已载入表格', 'ok');
-  showToast(`已探测工作表与字段，点击「运行预览」查看分类结果`);
-  await runGeneralPreview();
+    const sheets = res.info.sheets || [];
+    document.getElementById('genSheet').innerHTML = sheets.map(s =>
+      `<option value="${esc(s.name)}">${esc(s.name)}（约 ${s.data_rows} 行）</option>`
+    ).join('');
+    document.getElementById('genSheet').value = res.info.default_sheet;
+    onGenSheetChange();
+    setStatus('已载入表格', 'ok');
+    showToast(`已探测工作表与字段，正在生成分类预览…`);
+    await runGeneralPreview();
+  } catch (e) {
+    setStatus('解析异常', 'err');
+    showToast('读取表格异常：' + (e && e.message ? e.message : String(e)));
+  }
 }
 
 function onGenSheetChange() {
@@ -461,7 +471,7 @@ function openProfileEditorFromGen() {
 
 async function runGeneralPreview() {
   if (!appState.genPath || !window.pywebview) {
-    showToast('请先选择待分类 Excel 文件');
+    showToast('请先选择待分类表格文件');
     return;
   }
   const sheet = document.getElementById('genSheet').value;
@@ -469,15 +479,20 @@ async function runGeneralPreview() {
   const tcol = Number(document.getElementById('genTargetCol').value) || 1;
   const pid = document.getElementById('genProfileSelect').value;
   setStatus('规则匹配中', 'busy');
-  const res = await window.pywebview.api.preview_general(appState.genPath, sheet, hrow, tcol, pid, appState.genOverrides);
-  if (!res || !res.ok) {
-    setStatus('匹配出错', 'err');
-    showToast('分类预览失败：' + (res ? res.error : '未知错误'));
-    return;
+  try {
+    const res = await window.pywebview.api.preview_general(appState.genPath, sheet, hrow, tcol, pid, appState.genOverrides);
+    if (!res || !res.ok) {
+      setStatus('匹配出错', 'err');
+      showToast('分类预览失败：' + (res ? res.error : '未知错误'));
+      return;
+    }
+    appState.genPreview = res.result;
+    setStatus('预览就绪', 'ok');
+    renderGeneralPreview();
+  } catch (e) {
+    setStatus('匹配异常', 'err');
+    showToast('预览请求异常：' + (e && e.message ? e.message : String(e)));
   }
-  appState.genPreview = res.result;
-  setStatus('预览就绪', 'ok');
-  renderGeneralPreview();
 }
 
 function setGenFilter(flt) {
@@ -565,7 +580,7 @@ async function saveGenOverridesToDict() {
 
 async function runGeneralExport() {
   if (!appState.genPath || !window.pywebview) {
-    showToast('请先选择待分类 Excel 文件');
+    showToast('请先选择待分类表格文件');
     return;
   }
   const sheet = document.getElementById('genSheet').value;
@@ -574,21 +589,30 @@ async function runGeneralExport() {
   const pid = document.getElementById('genProfileSelect').value;
   const splitSheets = document.getElementById('chkSplitSheets').checked;
   setStatus('正在导出结果', 'busy');
-  const res = await window.pywebview.api.export_general(appState.genPath, sheet, hrow, tcol, pid, appState.genOverrides, splitSheets);
-  if (!res || !res.ok) {
-    setStatus('导出失败', 'err');
-    showToast('导出失败：' + (res ? res.error : '未知错误'));
-    return;
+  try {
+    const res = await window.pywebview.api.export_general(appState.genPath, sheet, hrow, tcol, pid, appState.genOverrides, splitSheets, false);
+    if (!res || !res.ok) {
+      if (res && res.cancelled) {
+        setStatus('已取消导出', 'ok');
+        return;
+      }
+      setStatus('导出失败', 'err');
+      showToast('导出失败：' + (res ? res.error : '未知错误'));
+      return;
+    }
+    const exp = res.export;
+    appState.genLastOutPath = exp.out_path;
+    appState.generalHistory = res.general_history || appState.generalHistory;
+    setStatus('导出完成', 'ok');
+    const splitNote = exp.split_sheets && exp.split_sheets.length ? ` + ${exp.split_sheets.length} 个分类分表` : '';
+    document.getElementById('genResultText').textContent = `✓ 已导出：${exp.out_name}（三表汇总${splitNote}）`;
+    document.getElementById('genResultBanner').classList.add('show');
+    renderDashboard();
+    showToast('通用分类结果 Excel 已导出！');
+  } catch (e) {
+    setStatus('导出异常', 'err');
+    showToast('导出异常：' + (e && e.message ? e.message : String(e)));
   }
-  const exp = res.export;
-  appState.genLastOutPath = exp.out_path;
-  appState.generalHistory = res.general_history || appState.generalHistory;
-  setStatus('导出完成', 'ok');
-  const splitNote = exp.split_sheets && exp.split_sheets.length ? ` + ${exp.split_sheets.length} 个分类分表` : '';
-  document.getElementById('genResultText').textContent = `✓ 已导出：${exp.out_name}（三表汇总${splitNote}）`;
-  document.getElementById('genResultBanner').classList.add('show');
-  renderDashboard();
-  showToast('通用分类结果 Excel 已导出！');
 }
 
 function openGenResultFile() {
@@ -673,6 +697,7 @@ async function saveCurrentProfile() {
     return;
   }
   appState.profiles = res.profiles || appState.profiles;
+  if (res.profile_rules) appState.profileRules = res.profile_rules;
   appState.editorProfileId = res.profile.id;
   renderProfileSelectors();
   loadProfileIntoEditor(appState.editorProfileId);
@@ -708,12 +733,15 @@ async function deleteOrResetProfile() {
   const res = await window.pywebview.api.delete_profile(appState.editorProfileId);
   if (res && res.ok) {
     appState.profiles = res.profiles;
+    if (res.profile_rules) appState.profileRules = res.profile_rules;
     if (!getProfileById(appState.editorProfileId) && appState.profiles.length) {
       appState.editorProfileId = appState.profiles[0].id;
     }
     renderProfileSelectors();
     loadProfileIntoEditor(appState.editorProfileId);
     showToast('已完成恢复/删除');
+  } else if (res && res.error) {
+    showToast('操作失败：' + res.error);
   }
 }
 
@@ -885,8 +913,182 @@ window.__onDroppedFile = function(kind, fullPath) {
   else if (kind === 'general') { loadGeneralFile(fullPath); }
 };
 
+// ==================== 纯应用内检测、下载与热替换更新 ====================
+function _formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n <= 0) return '未知大小';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function manualCheckUpdate() {
+  if (!window.pywebview) return;
+  if (appState.updateInfo && appState.updateInfo.has_update && appState.updateDownloadedPath) {
+    openUpdateModal(appState.updateInfo);
+    return;
+  }
+  showToast('正在检查新版本…');
+  window.pywebview.api.check_update(false);
+}
+
+function openUpdateModal(info) {
+  appState.updateInfo = info;
+  document.getElementById('updTitle').textContent = `发现新版本 ${info.latest_version}`;
+  document.getElementById('updVerPill').textContent = `${info.current_version} → ${info.latest_version}`;
+  document.getElementById('updSub').textContent = info.can_auto_download
+    ? '在应用内直接下载并自动校验 SHA-256，完成后自动重启替换，无需跳转浏览器。'
+    : '已检测到新版本发布，但该版本暂未附带 Windows EXE 安装包。';
+  document.getElementById('updNotes').textContent = info.notes || '暂无详细更新日志。';
+  const shaHint = info.sha256 ? `SHA-256 已就绪（${info.sha256.slice(0, 12)}…）` : '将直连官方源下载';
+  document.getElementById('updMeta').textContent =
+    `安装包：${info.asset_name || '未找到'} · 大小：${_formatBytes(info.asset_size)} · ${shaHint}`;
+
+  const btnAct = document.getElementById('btnUpdAction');
+  const btnCancel = document.getElementById('btnUpdCancel');
+  const btnClose = document.getElementById('btnUpdClose');
+  const progWrap = document.getElementById('updProgWrap');
+
+  if (appState.updateDownloadedPath) {
+    progWrap.style.display = '';
+    document.getElementById('updProgFill').style.width = '100%';
+    document.getElementById('updProgText').textContent = '✓ 已下载并通过完整性校验，随时可重启完成更新';
+    btnAct.disabled = false;
+    btnAct.textContent = '立即重启并完成更新';
+    btnCancel.style.display = 'none';
+    btnClose.style.display = '';
+  } else {
+    progWrap.style.display = appState.updateDownloading ? '' : 'none';
+    btnAct.disabled = !info.can_auto_download || appState.updateDownloading;
+    btnAct.textContent = appState.updateDownloading ? '正在下载…' : '立即应用内更新';
+    btnCancel.style.display = appState.updateDownloading ? '' : 'none';
+    btnClose.style.display = appState.updateDownloading ? 'none' : '';
+  }
+  document.getElementById('updateMask').classList.add('show');
+}
+
+function closeUpdateModal() {
+  if (appState.updateDownloading) return;
+  document.getElementById('updateMask').classList.remove('show');
+}
+
+async function triggerUpdateAction() {
+  if (!window.pywebview || !appState.updateInfo) return;
+  // 若已下载完成，执行热替换重启
+  if (appState.updateDownloadedPath) {
+    const btnAct = document.getElementById('btnUpdAction');
+    btnAct.disabled = true;
+    btnAct.textContent = '正在准备重启…';
+    try {
+      const res = await window.pywebview.api.apply_update(appState.updateDownloadedPath);
+      if (!res || !res.ok) {
+        btnAct.disabled = false;
+        btnAct.textContent = '立即重启并完成更新';
+        showToast('应用更新失败：' + (res ? res.error : '未知错误'));
+        return;
+      }
+      if (res.result && res.result.source_mode) {
+        btnAct.disabled = false;
+        btnAct.textContent = '已校验完成';
+        document.getElementById('updProgText').textContent = res.result.message;
+        showToast('源码模式不替换脚本，新版本 EXE 已保存');
+      } else {
+        document.getElementById('updProgText').textContent = '✓ 正在退出旧版并自动启动新版本…';
+      }
+    } catch (e) {
+      btnAct.disabled = false;
+      btnAct.textContent = '立即重启并完成更新';
+      showToast('应用更新异常：' + String(e));
+    }
+    return;
+  }
+
+  // 启动应用内下载
+  const info = appState.updateInfo;
+  appState.updateDownloading = true;
+  document.getElementById('updProgWrap').style.display = '';
+  document.getElementById('updProgFill').style.width = '4%';
+  document.getElementById('updProgText').textContent = '正在连接下载源…';
+  document.getElementById('btnUpdAction').disabled = true;
+  document.getElementById('btnUpdAction').textContent = '正在下载…';
+  document.getElementById('btnUpdCancel').style.display = '';
+  document.getElementById('btnUpdClose').style.display = 'none';
+  window.pywebview.api.start_update_download(info.download_url, info.asset_name, info.sha256 || '', info.asset_size || 0);
+}
+
+function cancelUpdateDownload() {
+  if (window.pywebview) window.pywebview.api.cancel_update_download();
+}
+
+window.__onUpdateChecked = function(res) {
+  const silent = !!(res && res.silent);
+  if (!res || !res.ok) {
+    if (!silent) showToast(res && res.error ? res.error : '检查更新失败');
+    return;
+  }
+  const info = res.info || {};
+  const dot = document.getElementById('updateDot');
+  if (info.has_update) {
+    appState.updateInfo = info;
+    if (dot) dot.classList.add('show');
+    if (silent) {
+      showToast(`发现新版本 ${info.latest_version}，点击右上角「检查更新」可在应用内一键升级`);
+    } else {
+      openUpdateModal(info);
+    }
+  } else {
+    if (dot) dot.classList.remove('show');
+    if (!silent) showToast(`当前已是最新版本（${info.current_version || appState.version}）`);
+  }
+};
+
+window.__onUpdateProgress = function(p) {
+  if (!p) return;
+  const fill = document.getElementById('updProgFill');
+  const txt = document.getElementById('updProgText');
+  if (p.stage === 'connecting') {
+    fill.style.width = '6%';
+    txt.textContent = `正在连接 ${p.source || '下载源'}…`;
+  } else if (p.stage === 'verifying') {
+    fill.style.width = '100%';
+    txt.textContent = `下载完成，正在校验 SHA-256 完整性（${p.source || ''}）…`;
+  } else {
+    const pct = Math.max(4, Math.min(99, Number(p.percent || 0)));
+    fill.style.width = pct + '%';
+    txt.textContent = `${p.source || '下载中'}：${pct}%（${_formatBytes(p.downloaded)} / ${_formatBytes(p.total)}）`;
+  }
+};
+
+window.__onUpdateDownloaded = function(res) {
+  appState.updateDownloading = false;
+  document.getElementById('btnUpdCancel').style.display = 'none';
+  document.getElementById('btnUpdClose').style.display = '';
+  const btnAct = document.getElementById('btnUpdAction');
+  const txt = document.getElementById('updProgText');
+
+  if (!res || !res.ok) {
+    document.getElementById('updProgFill').style.width = '0%';
+    btnAct.disabled = false;
+    btnAct.textContent = '重新下载';
+    txt.textContent = res && res.cancelled ? '已取消下载。' : ('下载失败：' + (res ? res.error : '未知错误'));
+    showToast(res && res.cancelled ? '已取消更新下载' : '更新下载失败，请稍后重试');
+    return;
+  }
+
+  const dl = res.download || {};
+  appState.updateDownloadedPath = dl.path || '';
+  document.getElementById('updProgFill').style.width = '100%';
+  const verifyTag = dl.verified ? 'SHA-256 校验通过' : '官方源下载完成';
+  txt.textContent = `✓ ${verifyTag}（${dl.source || ''}，${_formatBytes(dl.size)}），点击下方按钮立即重启完成升级`;
+  btnAct.disabled = false;
+  btnAct.textContent = '立即重启并完成更新';
+  showToast('新版本下载并校验完成，点击即可重启更新！');
+};
+
 window.__initFromPython = function(init) {
   if (!init) return;
+  appState.version = init.version || 'v1.3.9';
+  const vb = document.getElementById('verBadge');
+  if (vb) vb.textContent = appState.version;
   appState.theme = init.theme || 'claude';
   appState.dark = !!init.dark;
   appState.mode = init.mode || 'canteen';
@@ -903,7 +1105,17 @@ window.__initFromPython = function(init) {
   renderCategories();
   renderDashboard();
   switchMode(appState.mode);
-  if (init.last_error) showToast(init.last_error);
+  if (init.profile_warnings && init.profile_warnings.length) {
+    showToast(init.profile_warnings[0]);
+  } else if (init.last_error) {
+    showToast(init.last_error);
+  }
+  // 启动后延迟 2.5 秒静默检查一次更新（纯离线环境下静默忽略，零干扰）
+  setTimeout(() => {
+    if (window.pywebview && window.pywebview.api.check_update) {
+      window.pywebview.api.check_update(true);
+    }
+  }, 2500);
 };
 
 applyTheme();

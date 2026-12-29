@@ -133,8 +133,16 @@ class ClassificationEngine:
         for prio in sorted(grouped.keys()):
             self.priority_groups.append((prio, grouped[prio]))
 
-        # 懒加载离线模糊推荐参考语料，仅在出现未匹配条目时构建一次，保证高频调用零开销
+        # 懒加载离线模糊推荐参考语料与字符 2-gram 倒排索引，仅在出现未匹配条目时构建一次
         self._fuzzy_corpus: Optional[List[Tuple[str, str, str]]] = None
+        self._bigram_index: Optional[Dict[str, List[int]]] = None
+        self._fuzzy_cache: Dict[str, Optional[dict]] = {}
+
+    @staticmethod
+    def _char_bigrams(s: str) -> set:
+        if len(s) < 2:
+            return {s} if s else set()
+        return {s[i:i + 2] for i in range(len(s) - 1)}
 
     def _ensure_fuzzy_corpus(self) -> List[Tuple[str, str, str]]:
         if self._fuzzy_corpus is not None:
@@ -143,7 +151,7 @@ class ClassificationEngine:
         seen_ref = set()
         for src_map in (self.user_exact_raw, self.history_raw, self.profile_exact_raw):
             for k, v in src_map.items():
-                nk = normalize_text(k, True, True)
+                nk = normalize_text(k, self.opt_lowercase, self.opt_halfwidth)
                 if nk and (nk, v) not in seen_ref:
                     seen_ref.add((nk, v))
                     corpus.append((nk, k, v))
@@ -153,7 +161,14 @@ class ClassificationEngine:
                     if len(norm_kw) >= 2 and (norm_kw, e['name']) not in seen_ref:
                         seen_ref.add((norm_kw, e['name']))
                         corpus.append((norm_kw, raw_kw, e['name']))
+        bigram_index: Dict[str, List[int]] = {}
+        for idx, (ref_norm, _, _) in enumerate(corpus):
+            if len(ref_norm) < 2:
+                continue
+            for bg in self._char_bigrams(ref_norm):
+                bigram_index.setdefault(bg, []).append(idx)
         self._fuzzy_corpus = corpus
+        self._bigram_index = bigram_index
         return corpus
 
     def _lookup_exact(self, raw: str, norm: str, core: str, raw_map: dict, norm_map: dict):
@@ -166,16 +181,34 @@ class ClassificationEngine:
         return None, ''
 
     def _suggest_fuzzy(self, target: str, threshold: float = 0.62) -> Optional[dict]:
-        """利用标准库 SequenceMatcher + 滑窗子串比对提供纯离线候选推荐（仅提示，不自动归类）。"""
+        """利用字符 2-gram 倒排索引召回 + SequenceMatcher 滑窗精排提供纯离线候选推荐（带缓存）。"""
         if not target or len(target) < 2:
             return None
+        if target in self._fuzzy_cache:
+            cached = self._fuzzy_cache[target]
+            return dict(cached) if cached else None
         corpus = self._ensure_fuzzy_corpus()
         if not corpus:
+            self._fuzzy_cache[target] = None
             return None
+
+        # 语料较大时先通过 2-gram 倒排索引召回 Top-80 候选，兼顾速度与召回率
+        if len(corpus) > 100 and self._bigram_index:
+            cand_votes = Counter()
+            for bg in self._char_bigrams(target):
+                for idx in self._bigram_index.get(bg, ()):
+                    cand_votes[idx] += 1
+            if cand_votes:
+                cand_items = [corpus[idx] for idx, _ in cand_votes.most_common(80)]
+            else:
+                cand_items = corpus
+        else:
+            cand_items = corpus
+
         best_score = 0.0
         best_item = None
         t_len = len(target)
-        for ref_norm, ref_raw, cat in corpus:
+        for ref_norm, ref_raw, cat in cand_items:
             r_len = len(ref_norm)
             if r_len < 2:
                 continue
@@ -190,13 +223,15 @@ class ClassificationEngine:
             if score > best_score:
                 best_score = score
                 best_item = (cat, ref_raw, score)
+        res = None
         if best_item and best_item[2] >= threshold:
-            return {
+            res = {
                 'category': best_item[0],
                 'ref': best_item[1],
                 'score': round(best_item[2], 2),
             }
-        return None
+        self._fuzzy_cache[target] = res
+        return dict(res) if res else None
 
     def classify_one(self, text: str, row_index: Optional[int] = None) -> MatchResult:
         raw = '' if text is None else str(text).strip()
@@ -264,21 +299,47 @@ class ClassificationEngine:
                         continue
                     for raw_kw, norm_kw in entry['keywords']:
                         if norm_kw in target:
-                            hits.append({'category': entry['name'], 'rule': raw_kw})
+                            hits.append({'category': entry['name'], 'rule': raw_kw, 'norm_kw': norm_kw})
                             break
                 if len(hits) == 1:
+                    h0 = hits[0]
                     return MatchResult(
                         raw_text=raw,
                         normalized=norm,
                         status='matched',
-                        category=hits[0]['category'],
+                        category=h0['category'],
                         source='keyword',
-                        matched_rule=f'关键词:{hits[0]["rule"]}',
-                        candidates=hits,
+                        matched_rule=f'关键词:{h0["rule"]}',
+                        candidates=[{'category': h0['category'], 'rule': h0['rule']}],
                         row_index=row_index,
                     )
                 if len(hits) > 1:
-                    detail = ' / '.join(f"{h['category']}({h['rule']})" for h in hits)
+                    # 同级消歧：若某条命中词被另一条命中词严格包含（如「笔记本」⊂「笔记本电脑」），优先取更具体的词
+                    specific = [
+                        h for h in hits
+                        if not any(
+                            o['norm_kw'] != h['norm_kw'] and h['norm_kw'] in o['norm_kw']
+                            for o in hits
+                        )
+                    ]
+                    if len(specific) == 1:
+                        winner = specific[0]
+                        superseded = '、'.join(
+                            h['rule'] for h in hits if h is not winner
+                        )
+                        return MatchResult(
+                            raw_text=raw,
+                            normalized=norm,
+                            status='matched',
+                            category=winner['category'],
+                            source='keyword',
+                            matched_rule=f'关键词:{winner["rule"]}（优先于「{superseded}」）',
+                            candidates=[{'category': winner['category'], 'rule': winner['rule']}],
+                            row_index=row_index,
+                        )
+                    conflict_hits = specific if len(specific) > 1 else hits
+                    clean_cands = [{'category': h['category'], 'rule': h['rule']} for h in conflict_hits]
+                    detail = ' / '.join(f"{h['category']}({h['rule']})" for h in clean_cands)
                     return MatchResult(
                         raw_text=raw,
                         normalized=norm,
@@ -286,7 +347,7 @@ class ClassificationEngine:
                         category=None,
                         source=None,
                         matched_rule=f'同级冲突[P{prio}]: {detail}',
-                        candidates=hits,
+                        candidates=clean_cands,
                         row_index=row_index,
                     )
 

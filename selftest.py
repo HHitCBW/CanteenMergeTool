@@ -7,17 +7,34 @@
 3. Profile 配置读写、校验、覆盖与恢复默认、老版 state.json 无损迁移
 4. 通用 Excel 任意表头探测、三表导出与按分类拆分工作表导出
 """
+import datetime
+import hashlib
+import http.server
 import json
 from pathlib import Path
+import socketserver
 import tempfile
+import threading
 import openpyxl
 
 from core.rules import CATS, classify
-from core.reader import sheet_date
+from core.reader import detect_excel_format, sheet_date
 from core.writer import merge_with_stats
 from core.engine import ClassificationEngine
 from core.profiles import ProfileManager
-from core.general_io import inspect_excel, run_general_classification, export_general_classification
+from core.general_io import (
+    build_preview_payload,
+    export_general_classification,
+    inspect_excel,
+    run_general_classification,
+)
+from core.updater import (
+    build_download_candidates,
+    build_replace_script,
+    download_update_file,
+    is_newer_version,
+    parse_release_payload,
+)
 from storage import StateStore
 
 
@@ -343,9 +360,279 @@ def test_general_io_and_canteen_writer():
         print('ALL v1.3.8-beta CORE & IO TESTS PASS!')
 
 
+def test_v139_bugfix_regressions():
+    """v1.3.9 新增定向回归测试：覆盖 datetime 序列化、智能列选、包含消歧、稀疏列、假 xls/CSV、大小写分表、重复计数与安全加固。"""
+    # 1. 同级关键词包含消歧（笔记本 ⊂ 笔记本电脑 -> 自动胜出，不判冲突）
+    prof_inc = {
+        'id': 'inc_test',
+        'name': '包含消歧测试',
+        'categories': [
+            {'name': '文具', 'priority': 10, 'keywords': ['笔记本'], 'exclude': []},
+            {'name': '电脑', 'priority': 10, 'keywords': ['笔记本电脑'], 'exclude': []},
+            {'name': '配件', 'priority': 10, 'keywords': ['鼠标垫'], 'exclude': []},
+        ],
+    }
+    eng = ClassificationEngine(prof_inc)
+    r1 = eng.classify_one('联想ThinkPad笔记本电脑')
+    assert r1.status == 'matched' and r1.category == '电脑' and '优先于' in r1.matched_rule
+    # 不互相包含的仍判同级冲突
+    r2 = eng.classify_one('笔记本与鼠标垫套装')
+    assert r2.status == 'conflict' and r2.category is None
+    # 离线模糊推荐缓存一致性
+    f1 = eng.classify_one('高配笔记本电板')
+    f2 = eng.classify_one('高配笔记本电板')
+    assert f1.suggestion == f2.suggestion
+
+    # 2. Profile 安全加固与损坏告警 + StateStore 联动清理/改名迁移
+    with tempfile.TemporaryDirectory(prefix='cmt_v139_sec_') as td:
+        udir = Path(td) / 'profiles'
+        udir.mkdir()
+        (udir / 'broken.json').write_text('{bad json', encoding='utf-8')
+        pm = ProfileManager(user_dir=udir)
+        pm.list_profiles()
+        assert len(pm.last_warnings) == 1 and 'broken.json' in pm.last_warnings[0]
+
+        blocked = False
+        try:
+            pm.delete_profile('../state')
+        except ValueError:
+            blocked = True
+        assert blocked, 'delete_profile 必须拒绝路径穿越 ID'
+
+        st = StateStore(Path(td) / 'state.json')
+        st.set_profile_rule('my_scene', '定制A', '旧类名')
+        st.set_profile_rule('my_scene', '定制B', '待删类')
+        changed = st.reconcile_profile_rules('my_scene', ['新类名'], rename_map={'旧类名': '新类名'})
+        assert changed == 2
+        assert st.profile_rules('my_scene') == {'定制A': '新类名'}
+        assert st.clear_profile_rules('my_scene') is True
+        assert st.profile_rules('my_scene') == {}
+
+    with tempfile.TemporaryDirectory(prefix='cmt_v139_io_') as td:
+        work = Path(td)
+        # 3. 日期列 JSON 序列化 + 导出保留原生类型 + 智能列选（排除序号） + 稀疏列（第 80 行才出现值）+ 导出不静默覆盖
+        dt_xlsx = work / 'with_dates_and_sparse.xlsx'
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = '清单'
+        # 表头故意不命中 _HEADER_HINTS（如“货样”），验证不会退回选第 1 列“序号”
+        for c, h in enumerate(['序号', '采购日期', '货样', '数量'], 1):
+            ws.cell(1, c, h)
+        samples = [
+            (1, datetime.datetime(2026, 12, 1), 'A4打印纸', 5),
+            (2, datetime.date(2026, 12, 2), '罗技无线鼠标', 2),
+            (3, datetime.datetime(2026, 12, 3, 9, 30), '办公椅', 1),
+        ]
+        for idx, row in enumerate(samples, 2):
+            for c, v in enumerate(row, 1):
+                ws.cell(idx, c, v)
+        # 在第 80 行第 5 列放一个稀疏列数据（无表头，且前 78 行全空）
+        ws.cell(80, 5, '第80行稀疏备注')
+        wb.save(dt_xlsx)
+        wb.close()
+
+        info = inspect_excel(str(dt_xlsx))
+        sh = info['sheets'][0]
+        assert sh['recommended_col'] == 3, f"预期智能推荐第 3 列「货样」，实际 {sh['recommended_col']}"
+        assert any(c['col'] == 5 for c in sh['columns']), '第 80 行稀疏列不应被截断丢失'
+
+        pm = ProfileManager(user_dir=work / 'uprof')
+        office_prof = pm.get_profile('office')
+        full_res = run_general_classification(str(dt_xlsx), '清单', 1, 3, office_prof)
+        preview_payload = build_preview_payload(full_res)
+        # 必须能通过标准不带 default 的 json.dumps（模拟 pywebview 6.2.1）
+        dumped = json.dumps(preview_payload, ensure_ascii=False)
+        assert 'A4打印纸' in dumped and 'values' not in preview_payload['rows'][0]
+
+        # 连续导出两次，验证不静默覆盖，且导出文件保留原生日期/数字类型
+        e1 = export_general_classification(str(dt_xlsx), '清单', 1, 3, office_prof, out_dir=work)
+        e2 = export_general_classification(str(dt_xlsx), '清单', 1, 3, office_prof, out_dir=work)
+        assert Path(e1['out_path']).name == 'with_dates_and_sparse_分类结果.xlsx'
+        assert Path(e2['out_path']).name == 'with_dates_and_sparse_分类结果_2.xlsx'
+        check_wb = openpyxl.load_workbook(e1['out_path'], data_only=True)
+        # 第 2 行：原始行号(1), 序号(2), 采购日期(3), 货样(4), 数量(5)
+        assert isinstance(check_wb['分类结果'].cell(2, 3).value, (datetime.datetime, datetime.date))
+        assert isinstance(check_wb['分类结果'].cell(2, 5).value, (int, float))
+        check_wb.close()
+
+        # 4. 大小写同名分类 + 保留名 History 拆表不损坏
+        case_xlsx = work / 'case_split.xlsx'
+        cwb = openpyxl.Workbook()
+        cws = cwb.active
+        cws.title = 'S1'
+        cws.append(['物品'])
+        cws.append(['server'])
+        cws.append(['cable'])
+        cws.append(['log'])
+        cwb.save(case_xlsx)
+        cwb.close()
+        case_prof = {
+            'id': 'case_test',
+            'name': '大小写测试',
+            'categories': [
+                {'name': 'IT', 'priority': 10, 'keywords': ['server'], 'exclude': []},
+                {'name': 'it', 'priority': 10, 'keywords': ['cable'], 'exclude': []},
+                {'name': 'History', 'priority': 10, 'keywords': ['log'], 'exclude': []},
+            ],
+        }
+        cexp = export_general_classification(str(case_xlsx), 'S1', 1, 1, case_prof, out_dir=work, split_sheets=True)
+        vwb = openpyxl.load_workbook(cexp['out_path'], data_only=True)
+        lower_names = [n.lower() for n in vwb.sheetnames]
+        assert len(lower_names) == len(set(lower_names)), f'存在大小写冲突表名：{vwb.sheetnames}'
+        assert 'history' not in lower_names, f'不应直接使用 Excel 保留名 History：{vwb.sheetnames}'
+        vwb.close()
+
+        # 5. 假 .xls（HTML 表格 + 改后缀 xlsx）与 GB18030 CSV 兼容
+        html_xls = work / 'fake_html.xls'
+        html_xls.write_text(
+            '<html><body><table><tr><th>序号</th><th>物品</th><th>数量</th></tr>'
+            '<tr><td>1</td><td>无线鼠标</td><td>3</td></tr></table></body></html>',
+            encoding='gb18030',
+        )
+        assert detect_excel_format(html_xls) == 'html_xls'
+        hinfo = inspect_excel(str(html_xls))
+        assert hinfo['sheets'][0]['data_rows'] == 1 and hinfo['sheets'][0]['recommended_col'] == 2
+
+        fake_xlsx_as_xls = work / 'renamed_xlsx.xls'
+        fake_xlsx_as_xls.write_bytes(dt_xlsx.read_bytes())
+        assert detect_excel_format(fake_xlsx_as_xls) == 'xlsx'
+        assert inspect_excel(str(fake_xlsx_as_xls))['sheets'][0]['data_rows'] >= 3
+
+        csv_p = work / 'office_gbk.csv'
+        csv_p.write_text('序号,物品,数量\n1,A4打印纸,10\n2,签字笔,20\n', encoding='gb18030')
+        cinfo = inspect_excel(str(csv_p))
+        assert cinfo['sheets'][0]['data_rows'] == 2 and cinfo['sheets'][0]['recommended_col'] == 2
+
+        # 6. 食堂模式合法同日双笔相同采购计数去重（Counter 抵消而非 set 全杀）
+        tgt = work / 'dup_tgt.xlsx'
+        twb = openpyxl.Workbook()
+        twb.remove(twb.active)
+        for cat in CATS:
+            tws = twb.create_sheet(cat)
+            tws.append([])
+            tws.append([])
+            tws.append(['序号', '名称', '规格', '单位', '数量', '单价', '金额', '送货日期'])
+            if cat == '蔬菜类':
+                tws.append([1, '香葱', '\\', '斤', 2, 6, '=E4*F4', '2026.11.02'])
+        twb.save(tgt)
+        twb.close()
+
+        src = work / 'dup_src.xlsx'
+        swb = openpyxl.Workbook()
+        swb.remove(swb.active)
+        sws = swb.create_sheet('11月2日')
+        sws.append([])
+        sws.append([])
+        sws.append(['序号', '名称', '规格', '单位', '数量', '单价', '金额'])
+        sws.append([1, '香葱', '\\', '斤', 2, 6, 12])
+        sws.append([2, '香葱', '\\', '斤', 2, 6, 12])  # 同日第二笔合法采购
+        swb.save(src)
+        swb.close()
+
+        out, unk, st = merge_with_stats(str(src), str(tgt), work, {}, duplicate_policy='skip')
+        assert out and unk is None
+        assert st['skipped_duplicates'] == 1, f"预期只跳过 1 条，实际跳过 {st['skipped_duplicates']}"
+        assert st['total_rows'] == 1, f"预期保留新增第 2 笔，实际写入 {st['total_rows']}"
+
+    print('ALL v1.3.9 BUGFIX REGRESSION TESTS PASS!')
+
+
+def test_in_app_updater():
+    """纯离线测试应用内更新模块：版本比较、元数据解析、镜像安全策略、本地 HTTP 下载与 SHA-256 校验。"""
+    assert is_newer_version('v1.3.9', 'v1.3.8-beta') is True
+    assert is_newer_version('v1.3.8', 'v1.3.8-beta') is True
+    assert is_newer_version('v1.3.10', 'v1.3.9') is True
+    assert is_newer_version('v1.3.9', 'v1.3.9') is False
+    assert is_newer_version('v1.3.8-beta', 'v1.3.9') is False
+
+    fake_bytes = b'MZ_FAKE_WINDOWS_EXE_PAYLOAD_V140' * 128
+    fake_sha = hashlib.sha256(fake_bytes).hexdigest()
+
+    payload = {
+        'tag_name': 'v1.4.0',
+        'name': 'CanteenMergeTool v1.4.0',
+        'body': f'新增多列条件规则。\nSHA-256: `{fake_sha}`',
+        'assets': [
+            {
+                'name': 'CanteenMergeTool-v1.4.0-win64.exe',
+                'size': len(fake_bytes),
+                'digest': f'sha256:{fake_sha}',
+                'browser_download_url': 'https://github.com/HHitCBW/CanteenMergeTool/releases/download/v1.4.0/CanteenMergeTool-v1.4.0-win64.exe',
+            }
+        ],
+    }
+    parsed = parse_release_payload(payload, 'v1.3.9')
+    assert parsed['has_update'] is True
+    assert parsed['sha256'] == fake_sha
+    assert parsed['can_auto_download'] is True
+
+    # 镜像安全策略：有 SHA-256 才允许镜像回退；无 SHA-256 仅直连官方源
+    cands_with_sha = build_download_candidates(parsed['download_url'], fake_sha)
+    cands_no_sha = build_download_candidates(parsed['download_url'], '')
+    assert len(cands_with_sha) >= 2 and len(cands_no_sha) == 1
+
+    # 本地 HTTP 服务器端到端验证流式下载 + 进度回调 + SHA-256 校验通过 & 篡改拦截
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(fake_bytes)))
+            self.end_headers()
+            self.wfile.write(fake_bytes)
+
+        def log_message(self, format, *args):
+            pass
+
+    with tempfile.TemporaryDirectory(prefix='cmt_upd_test_') as td:
+        with socketserver.TCPServer(('127.0.0.1', 0), _Handler) as httpd:
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                # 绕过 https 限制通过 monkey-patch build_download_candidates 仅测试本地下载校验
+                import core.updater as upd_mod
+                orig_builder = upd_mod.build_download_candidates
+                upd_mod.build_download_candidates = lambda u, s: [('本地测试源', f'http://127.0.0.1:{port}/test.exe')]
+                try:
+                    events = []
+                    dl = download_update_file(
+                        'https://example.com/test.exe',
+                        'CanteenMergeTool-v1.4.0-win64.exe',
+                        expected_sha256=fake_sha,
+                        expected_size=len(fake_bytes),
+                        dest_dir=Path(td),
+                        progress_cb=events.append,
+                    )
+                    assert dl['verified'] is True and dl['sha256'] == fake_sha and Path(dl['path']).is_file()
+                    assert any(e.get('stage') == 'verifying' for e in events)
+
+                    # 篡改校验必须拦截失败
+                    tampered_caught = False
+                    try:
+                        download_update_file(
+                            'https://example.com/test.exe',
+                            'bad.exe',
+                            expected_sha256='0' * 64,
+                            dest_dir=Path(td),
+                        )
+                    except RuntimeError as e:
+                        tampered_caught = 'SHA-256' in str(e)
+                    assert tampered_caught, 'SHA-256 不匹配时必须拦截拒收'
+                finally:
+                    upd_mod.build_download_candidates = orig_builder
+            finally:
+                httpd.shutdown()
+
+        bat = build_replace_script(Path(td) / '食堂工具.exe', Path(td) / 'new.exe', 12345)
+        assert 'chcp 65001' in bat and '食堂工具.exe' in bat and 'move /Y' in bat
+
+    print('ALL IN-APP UPDATER TESTS PASS!')
+
+
 if __name__ == '__main__':
     test_canteen_rules_regression()
     test_reader_date()
     test_storage_migration_and_profiles()
     test_100plus_cross_domain_benchmark()
     test_general_io_and_canteen_writer()
+    test_v139_bugfix_regressions()
+    test_in_app_updater()

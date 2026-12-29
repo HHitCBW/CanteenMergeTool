@@ -31,12 +31,17 @@ def strip_remark(name: str) -> str:
     return strip_brackets(normalize_name(name))
 
 
-def classify(name: str, history_map: dict, custom_rules: dict = None):
-    """按优先级归类食堂品名：自定义词典 > 目标表历史映射 > 精确修正表 > 关键词规则。"""
-    engine = ClassificationEngine(
+def create_canteen_engine(history_map: dict, custom_rules: dict = None) -> ClassificationEngine:
+    """构建可复用的食堂分类引擎实例（批量归类时复用，避免逐行重复初始化）。"""
+    return ClassificationEngine(
         _CANTEEN_PROFILE,
         user_exact_map=custom_rules or {},
         history_map=history_map or {},
     )
+
+
+def classify(name: str, history_map: dict, custom_rules: dict = None):
+    """按优先级归类食堂品名：自定义词典 > 目标表历史映射 > 精确修正表 > 关键词规则。"""
+    engine = create_canteen_engine(history_map, custom_rules=custom_rules)
     res = engine.classify_one(name)
     return res.category if res.status == 'matched' else None

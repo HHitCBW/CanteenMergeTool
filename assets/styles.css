@@ -348,3 +348,18 @@ html, body {
 }
 .ed-cat-head { display: grid; grid-template-columns: 1.3fr 88px auto; gap: 8px; margin-bottom: 8px; align-items: center; }
 .ed-cat-fields { display: grid; grid-template-columns: 1.6fr 1fr; gap: 8px; }
+
+/* ===== v1.3.9 应用内更新样式 ===== */
+.update-dot {
+  display: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--err); flex-shrink: 0;
+}
+.update-dot.show { display: inline-block; animation: pulse 1.4s infinite; }
+.upd-notes {
+  background: var(--input-bg); border: 1px solid var(--stroke);
+  border-radius: 12px; padding: 12px 14px; font-size: 12.5px;
+  color: var(--ink); line-height: 1.65; white-space: pre-wrap;
+  max-height: 220px; overflow-y: auto; user-select: text;
+}
+.upd-meta { font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+.upd-prog-text { font-size: 12px; color: var(--soft-text); font-weight: 600; }

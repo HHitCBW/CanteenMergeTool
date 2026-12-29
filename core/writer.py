@@ -16,7 +16,7 @@ import openpyxl
 from openpyxl.utils import get_column_letter
 
 from core.reader import read_source
-from core.rules import CATS, classify
+from core.rules import CATS, create_canteen_engine
 
 _SUMMARY_KEYWORDS = ('合计', '总计', '小计', '总金额', '汇总')
 _SUM_RANGE_RE = re.compile(r'([A-Z]+)(\d+):([A-Z]+)(\d+)', re.IGNORECASE)
@@ -114,7 +114,7 @@ def _scan_target_workbook(wb):
     name2cat = {}
     last_row = {}
     summary_start = {}
-    existing_fps = set()
+    existing_fps = Counter()
     existing_dates = set()
 
     for ws in wb.worksheets:
@@ -140,9 +140,9 @@ def _scan_target_workbook(wb):
                 if d_key:
                     existing_dates.add(d_key)
                 if has_n and d_key:
-                    existing_fps.add(
+                    existing_fps[
                         _row_fingerprint(d_key, str(n).strip(), ws.cell(r, 5).value, ws.cell(r, 6).value)
-                    )
+                    ] += 1
         last_row[ws.title] = last_data
         summary_start[ws.title] = first_summary
     return name2cat, last_row, summary_start, existing_fps, existing_dates
@@ -251,13 +251,15 @@ def merge_with_stats(
         if not src:
             raise ValueError("源采购清单中未读取到任何有效的日期工作表或明细行，请检查工作表名与表头格式。")
 
-        # 重复合并检测（按完整指纹 + 日期重叠检测）
+        # 重复合并检测（按多重集指纹次数抵消 + 日期重叠检测，避免误杀合法同日重复采购）
         dup_rows = []
         overlap_dates = set()
+        probe_existing = Counter(existing_fps)
         for row in src:
             fp = _row_fingerprint(row['date'], row['name'], row['qty'], row['price'])
-            if fp in existing_fps:
+            if probe_existing[fp] > 0:
                 dup_rows.append(row)
+                probe_existing[fp] -= 1
             if row['date'] in existing_dates:
                 overlap_dates.add(row['date'])
 
@@ -273,11 +275,12 @@ def merge_with_stats(
 
         skipped_dup_count = 0
         if duplicate_policy == 'skip' and dup_rows:
-            seen_existing = set(existing_fps)
+            rem_existing = Counter(existing_fps)
             filtered = []
             for row in src:
                 fp = _row_fingerprint(row['date'], row['name'], row['qty'], row['price'])
-                if fp in seen_existing:
+                if rem_existing[fp] > 0:
+                    rem_existing[fp] -= 1
                     skipped_dup_count += 1
                     continue
                 filtered.append(row)
@@ -289,9 +292,13 @@ def merge_with_stats(
         skipped_unknown_rows = 0
         amount_warnings = []
 
+        # 一次性构建并复用分类引擎，避免逐行重复归一化历史映射与规则表
+        canteen_engine = create_canteen_engine(name2cat, custom_rules=manual)
+
         for row in src:
             n = row['name']
-            cat = classify(n, name2cat, custom_rules=manual)
+            res = canteen_engine.classify_one(n)
+            cat = res.category if res.status == 'matched' else None
             if cat is None:
                 unknown.add(n)
                 skipped_unknown_rows += 1

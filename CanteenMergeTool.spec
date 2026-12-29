@@ -15,7 +15,7 @@ a = Analysis(
     hiddenimports=[
         'xlrd', 'openpyxl', 'webview',
         'core', 'core.rules', 'core.reader', 'core.writer',
-        'core.engine', 'core.profiles', 'core.general_io',
+        'core.engine', 'core.profiles', 'core.general_io', 'core.updater',
         'storage',
     ],
     hookspath=[],
@@ -33,7 +33,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='食堂配送分析合并工具_v1.3.8-beta',
+    name='CanteenMergeTool-v1.3.9-win64',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

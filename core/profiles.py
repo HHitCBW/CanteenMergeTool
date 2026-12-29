@@ -104,8 +104,9 @@ class ProfileManager:
         self.builtin_dir = Path(builtin_dir) if builtin_dir is not None else builtin_profiles_dir()
         self.user_dir = Path(user_dir) if user_dir is not None else default_user_profiles_dir()
         self._lock = threading.RLock()
+        self.last_warnings: List[str] = []
 
-    def _load_dir(self, folder: Path, mark_builtin: bool) -> Dict[str, dict]:
+    def _load_dir(self, folder: Path, mark_builtin: bool, warnings: Optional[List[str]] = None) -> Dict[str, dict]:
         out: Dict[str, dict] = {}
         if not folder.exists():
             return out
@@ -116,15 +117,19 @@ class ProfileManager:
                     raw['builtin'] = True
                 prof = validate_profile(raw)
                 out[prof['id']] = prof
-            except Exception:
+            except Exception as e:
+                if warnings is not None:
+                    warnings.append(f'自定义场景配置 {f.name} 损坏已跳过：{e}')
                 continue
         return out
 
     def list_profiles(self) -> List[dict]:
         """列出全部可用 Profile（同名用户配置自动覆盖内置预设并标记 customized）。"""
         with self._lock:
+            warnings: List[str] = []
             builtins = self._load_dir(self.builtin_dir, mark_builtin=True)
-            users = self._load_dir(self.user_dir, mark_builtin=False)
+            users = self._load_dir(self.user_dir, mark_builtin=False, warnings=warnings)
+            self.last_warnings = warnings
             merged: Dict[str, dict] = {}
             for pid, prof in builtins.items():
                 item = copy.deepcopy(prof)
@@ -162,8 +167,13 @@ class ProfileManager:
 
     def delete_profile(self, profile_id: str) -> bool:
         """删除用户自定义配置；若是内置预设的修改版，则等效于恢复默认。"""
+        pid = str(profile_id or '').strip()
+        if not pid or not _ID_RE.match(pid):
+            raise ValueError('无效的 Profile ID（仅允许字母、数字、下划线或短横线）。')
         with self._lock:
-            dst = self.user_dir / f"{profile_id}.json"
+            dst = (self.user_dir / f"{pid}.json").resolve()
+            if dst.parent != self.user_dir.resolve():
+                raise ValueError('非法的配置路径访问。')
             if dst.exists():
                 dst.unlink()
                 return True

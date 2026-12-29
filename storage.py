@@ -150,6 +150,47 @@ class StateStore:
             self._save()
             return self.profile_rules(pid)
 
+    def clear_profile_rules(self, profile_id: str) -> bool:
+        """删除自定义场景时同步清理其词典数据，避免遗留孤立词条。"""
+        with self._lock:
+            pid = str(profile_id or '').strip()
+            if not pid or pid == 'canteen':
+                return False
+            all_pr = self.data.setdefault('profile_rules', {})
+            if pid in all_pr:
+                all_pr.pop(pid, None)
+                return self._save()
+            return False
+
+    def reconcile_profile_rules(self, profile_id: str, valid_cats: List[str], rename_map: Optional[Dict[str, str]] = None) -> int:
+        """场景分类改名或删减后同步迁移/清理词典，防止出现指向不存在分类的幽灵规则。"""
+        with self._lock:
+            pid = str(profile_id or '').strip()
+            if not pid or pid == 'canteen':
+                return 0
+            valid_set = {str(c).strip() for c in (valid_cats or []) if str(c).strip()}
+            if not valid_set:
+                return 0
+            all_pr = self.data.setdefault('profile_rules', {})
+            bucket = all_pr.get(pid)
+            if not isinstance(bucket, dict) or not bucket:
+                return 0
+            rmap = {str(k).strip(): str(v).strip() for k, v in (rename_map or {}).items()}
+            changed = 0
+            new_bucket = {}
+            for k, cat in bucket.items():
+                mapped = rmap.get(cat, cat)
+                if mapped in valid_set:
+                    new_bucket[k] = mapped
+                    if mapped != cat:
+                        changed += 1
+                else:
+                    changed += 1
+            if changed:
+                all_pr[pid] = new_bucket
+                self._save()
+            return changed
+
     def export_rules_file(self, dst_path: Path, profile_id: str = 'canteen') -> int:
         with self._lock:
             rules = self.profile_rules(profile_id)
